@@ -79,9 +79,9 @@ public class ProgramCreatorMixin {
         for (String warning : linkResult.warnings()) {
             DiagnosticManager.logStructured(DiagnosticManager.Category.PIPELINE,
                     DiagnosticManager.Phase.LINK,
-                    "Program link warning", warning, null,
+                    "Per-stage descriptor difference", warning, null,
                     name, null, null, -1, null,
-                    "Descriptor numbers differ per stage; reconciled layout lands with Phase 10/11");
+                    "Stages were compiled separately; the bridge remaps both onto one dense binding map");
         }
 
         if (ConfigManager.getConfig().isIrisPipelineLink()) {

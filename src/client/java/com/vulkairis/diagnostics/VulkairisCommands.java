@@ -161,9 +161,8 @@ public class VulkairisCommands {
                     .then(ClientCommandManager.literal("config").executes(ctx -> {
                         ctx.getSource().sendFeedback(Component.literal("§e[Vulkairis] Opening settings..."));
                         net.minecraft.client.Minecraft.getInstance().setScreen(
-                                new com.vulkairis.client.gui.VulkairisConfigScreen(
-                                        net.minecraft.client.Minecraft.getInstance().screen,
-                                        com.vulkairis.client.gui.VulkairisGuiModels::forCategory));
+                                com.vulkairis.client.gui.YaclConfigScreen.create(
+                                        net.minecraft.client.Minecraft.getInstance().screen));
                         return 1;
                     }))
             );

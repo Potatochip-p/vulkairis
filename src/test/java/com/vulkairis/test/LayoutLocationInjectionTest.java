@@ -202,6 +202,26 @@ public class LayoutLocationInjectionTest {
     }
 
     @Test
+    public void testDuplicateUniformDeclarationsLiftOnce() {
+        String source = """
+                #version 120
+                uniform float worldTime;
+                uniform float worldTime;
+                uniform vec3 fogColor;
+                uniform vec3 fogColor;
+                void main() { gl_FragColor = vec4(worldTime, fogColor, 1.0); }
+                """;
+        String out = ShaderTranslator.preprocessGlsl(source, false);
+        int blockStart = out.indexOf("uniform VulkairisUniformBlock");
+        Assertions.assertTrue(blockStart >= 0, "a uniform block must be injected");
+        int blockEnd = out.indexOf("};", blockStart);
+        String block = out.substring(blockStart, blockEnd);
+        Assertions.assertEquals(1, countOccurrences(block, "worldTime"),
+                "duplicate uniforms must lift to one block member");
+        Assertions.assertEquals(1, countOccurrences(block, "fogColor"));
+    }
+
+    @Test
     public void testComputeLocationSlotsAndArrayVaryings() {
         Assertions.assertEquals(1, ShaderTranslator.computeLocationSlots("vec4", "color"));
         Assertions.assertEquals(3, ShaderTranslator.computeLocationSlots("vec4", "irs_texCoords[3]"));

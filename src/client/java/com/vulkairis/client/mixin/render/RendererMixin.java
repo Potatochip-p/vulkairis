@@ -87,12 +87,11 @@ public class RendererMixin {
                         case FLAT, UV, LIGHTMAP, DEPTH, NO_POST ->
                                 StandaloneVulkanTest.executeVisualizerDraw(mode, cmdBuffer);
                         case OFF, NORMAL -> {
-                            // No controlled override. When a shader pack is active and the coordinator
-                            // has an executable graph, run the composite/final chain regardless of the
-                            // debug mode toggle (auto-engagement).
-                            if (com.vulkairis.rendering.exec.VulkairisFrameCoordinator.isActive()) {
-                                com.vulkairis.rendering.exec.VulkairisFrameCoordinator.onExecutePasses(cmdBuffer);
-                            }
+                            // Vulkairis-owned pass execution is intentionally NOT auto-engaged here.
+                            // VulkanMod renders the shader pack itself and receives Vulkairis-compiled
+                            // SPIR-V through the SPIRVUtils injection mixin. The render-graph executor
+                            // stays available to diagnostics/commands but must only be invoked explicitly
+                            // once its framebuffer images are fully backed by device memory.
                         }
                     }
                 });

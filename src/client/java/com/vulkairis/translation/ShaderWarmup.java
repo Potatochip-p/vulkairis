@@ -18,6 +18,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+import com.vulkairis.iris.IrisBridge;
 
 /**
  * Ahead-of-draw shader warmup (Phase C).
@@ -61,6 +64,7 @@ public final class ShaderWarmup {
             int failed,
             int skipped,
             boolean running,
+            boolean ready,
             long updatedAtMs) {
     }
 
@@ -95,6 +99,9 @@ public final class ShaderWarmup {
     private static final AtomicInteger FAILED = new AtomicInteger(0);
     private static final AtomicInteger SKIPPED = new AtomicInteger(0);
     private static final AtomicLong UPDATED_AT_MS = new AtomicLong(0);
+    /** Set once the worker has drained a request, for the generation that request carried. */
+    private static final java.util.concurrent.atomic.AtomicBoolean READY =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private ShaderWarmup() {
     }
@@ -147,16 +154,37 @@ public final class ShaderWarmup {
      * @return {@code true} when at least one stage was queued
      */
     public static boolean requestWarmup(List<WarmupEntry> entries, long generation) {
-        return requestWarmup("explicit", entries, generation);
+        return requestWarmup("explicit", entries, generation, null);
+    }
+
+    /**
+     * Warmup for a pack that has just been selected but may not be Iris-active yet. The supplier
+     * is asked on each worker task, which is where the pack-files override must be installed.
+     */
+    public static boolean requestWarmup(List<WarmupEntry> entries, long generation,
+                                        Supplier<IncludeResolver.PackFiles> files) {
+        return requestWarmup("selected-pack", entries, generation, files);
     }
 
     private static boolean requestWarmup(String packName, List<WarmupEntry> entries,
                                          long generation) {
+        return requestWarmup(packName, entries, generation, null);
+    }
+
+    private static boolean requestWarmup(String packName, List<WarmupEntry> entries,
+                                         long generation,
+                                         Supplier<IncludeResolver.PackFiles> filesSupplier) {
         if (entries == null || entries.isEmpty()) {
+            return false;
+        }
+        // A second request while a batch is still running would reset the counters and show the
+        // meter twice. The cache makes the in-flight batch sufficient.
+        if (EXECUTOR.getActiveCount() > 0 || !EXECUTOR.getQueue().isEmpty()) {
             return false;
         }
         PACK.set(packName != null ? packName : "explicit");
         GENERATION.set(generation);
+        READY.set(false);
         TOTAL.set(Math.min(entries.size(), MAX_ENTRIES_PER_REQUEST));
         COMPLETED.set(0);
         SUCCEEDED.set(0);
@@ -175,7 +203,7 @@ public final class ShaderWarmup {
             }
             final WarmupEntry queued = entry;
             try {
-                EXECUTOR.execute(() -> warmOne(queued, generation));
+                EXECUTOR.execute(() -> warmOne(queued, generation, filesSupplier));
                 submitted++;
             } catch (Throwable t) {
                 LOGGER.debug("[Vulkairis/Warmup] Queue rejected '{}': {}",
@@ -190,11 +218,16 @@ public final class ShaderWarmup {
         final int queuedCount = submitted;
         final String summaryPack = PACK.get();
         try {
-            EXECUTOR.execute(() -> DiagnosticManager.log(DiagnosticManager.Category.SHADER,
-                    "Shader warmup finished",
-                    summaryPack + ": " + SUCCEEDED.get() + " compiled, "
-                            + FAILED.get() + " failed, " + SKIPPED.get()
-                            + " skipped (" + queuedCount + " queued)"));
+            // Queued after every warmOne, so it runs only once the modules are in the cache.
+            EXECUTOR.execute(() -> {
+                READY.set(true);
+                DiagnosticManager.log(DiagnosticManager.Category.SHADER,
+                        "Shader warmup finished",
+                        summaryPack + ": " + SUCCEEDED.get() + " compiled, "
+                                + FAILED.get() + " failed, " + SKIPPED.get()
+                                + " skipped (" + queuedCount + " queued)");
+                publish();
+            });
         } catch (Throwable ignored) {
         }
         DiagnosticManager.log(DiagnosticManager.Category.SHADER, "Shader warmup started",
@@ -203,7 +236,12 @@ public final class ShaderWarmup {
         return true;
     }
 
-    private static void warmOne(WarmupEntry entry, long generation) {
+    private static void warmOne(WarmupEntry entry, long generation,
+                                Supplier<IncludeResolver.PackFiles> filesSupplier) {
+        IncludeResolver.PackFiles files = filesSupplier != null ? filesSupplier.get() : null;
+        if (files != null) {
+            IrisBridge.setPackFilesOverride(files);
+        }
         try {
             if (SourceProvenance.currentGeneration() != generation) {
                 SKIPPED.incrementAndGet();
@@ -219,10 +257,12 @@ public final class ShaderWarmup {
                         entry.name(), t.toString());
                 return;
             }
-            ShaderCompileResult result;
+            // The funnel stores bytecode AND reflection, so the first draw skips shaderc and
+            // the reflection walk, not just the compile. This is the whole point of warming.
+            CompiledModule module;
             try {
-                result = SpirvCompiler.compileGlslToSpirvDetailed(
-                        entry.name(), translated, entry.shadercKind());
+                module = SpirvCompiler.compileModule(
+                        entry.name(), translated, entry.shadercKind(), null);
             } catch (Error fatal) {
                 FAILED.incrementAndGet();
                 throw fatal;
@@ -232,12 +272,15 @@ public final class ShaderWarmup {
                         entry.name(), t.toString());
                 return;
             }
-            if (result != null && result.succeeded()) {
+            if (module != null) {
                 SUCCEEDED.incrementAndGet();
             } else {
                 FAILED.incrementAndGet();
             }
         } finally {
+            if (files != null) {
+                IrisBridge.clearPackFilesOverride();
+            }
             COMPLETED.incrementAndGet();
             publish();
         }
@@ -248,7 +291,16 @@ public final class ShaderWarmup {
         boolean running = EXECUTOR.getActiveCount() > 0 || !EXECUTOR.getQueue().isEmpty();
         return new Progress(PACK.get(), GENERATION.get(), TOTAL.get(), COMPLETED.get(),
                 SUCCEEDED.get(), FAILED.get(), SKIPPED.get(), running,
+                READY.get() && GENERATION.get() == SourceProvenance.currentGeneration(),
                 UPDATED_AT_MS.get());
+    }
+
+    /**
+     * @return whether a warmup request for this generation has drained, so the module cache is
+     *         populated and the first draw is hot. A new generation invalidates the answer.
+     */
+    public static boolean isReady(long generation) {
+        return READY.get() && GENERATION.get() == generation;
     }
 
     public static void addListener(Listener listener) {
@@ -295,6 +347,7 @@ public final class ShaderWarmup {
         SUCCEEDED.set(0);
         FAILED.set(0);
         SKIPPED.set(0);
+        READY.set(false);
         UPDATED_AT_MS.set(0);
     }
 

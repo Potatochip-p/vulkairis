@@ -35,7 +35,18 @@ public final class VulkairisFrameCoordinator {
     /** Last frame's trace validation (problems empty when the frame was clean). */
     private static volatile FrameTraceValidator.FrameTrace lastTrace =
             new FrameTraceValidator.FrameTrace(java.util.List.of());
-    private static volatile boolean enabled = true;
+    /**
+     * Per-frame render-graph auto-execution is disabled by default.
+     *
+     * <p>The Vulkairis-owned framebuffer images ({@link com.vulkairis.framebuffer.VulkanImageResource})
+     * create a {@code VkImage} but never bind device memory, so once {@code VulkanBackendAdapter}
+     * resolves VulkanMod's live device those handles are incomplete. Recording image-layout
+     * barriers against them faults inside the Vulkan driver (observed as an access violation in
+     * igvk64.dll from {@code vkCmdPipelineBarrier}). VulkanMod still renders the shader pack using
+     * Vulkairis-compiled SPIR-V through the {@code SPIRVUtils} injection mixin, which does not
+     * depend on this coordinator. Enable this only once the framebuffer images are fully backed.</p>
+     */
+    private static volatile boolean enabled = false;
     private static volatile boolean active = false;
     /** Phase 11: temporal history invalidation owner for the active pipeline. */
     private static final TemporalHistoryInvalidator TEMPORAL_HISTORY = new TemporalHistoryInvalidator();

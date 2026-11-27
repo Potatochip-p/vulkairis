@@ -3,6 +3,11 @@ package com.vulkairis.translation;
 import com.vulkairis.diagnostics.DiagnosticManager;
 import net.fabricmc.loader.api.FabricLoader;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,6 +16,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,6 +51,11 @@ public final class ShaderCompileCache {
     private static final int MAX_DISK_ENTRIES = 128;
     private static final String DISK_PREFIX = "vkc-";
     private static final String DISK_SUFFIX = ".spv";
+    /** Whole-module blobs (SPIR-V + reflected interfaces), stored beside the byte-only blobs. */
+    private static final String MODULE_DISK_PREFIX = "vkm-";
+    private static final String MODULE_DISK_SUFFIX = ".mod";
+    /** Bump when the serialized layout of a stored module changes. */
+    private static final int MODULE_FORMAT = 1;
 
     /** Pinned fallbacks when the runtime cannot be introspected (headless tests). */
     private static final String PINNED_MOD_VERSION = "0.8.12+v21.0.5.0";
@@ -56,6 +67,15 @@ public final class ShaderCompileCache {
             new LinkedHashMap<>(MAX_ENTRIES + 1, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, ByteBuffer> eldest) {
+                    return size() > MAX_ENTRIES;
+                }
+            });
+
+    /** Whole compiled modules: a hit skips both shaderc and the reflection walk. */
+    private static final Map<String, CompiledModule> MODULE_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<>(MAX_ENTRIES + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CompiledModule> eldest) {
                     return size() > MAX_ENTRIES;
                 }
             });
@@ -215,6 +235,66 @@ public final class ShaderCompileCache {
         persistToDisk(key, canonical);
     }
 
+    /**
+     * Whole-module lookup. A hit returns bytecode and reflection without running shaderc or the
+     * reflection walk; a miss falls back to the byte-only cache and disk blobs of the older layout.
+     */
+    public static CompiledModule lookupModule(String key) {
+        CompiledModule cached = MODULE_CACHE.get(key);
+        if (cached != null) {
+            HITS.incrementAndGet();
+            return cached;
+        }
+        CompiledModule fromDisk = loadModuleFromDisk(key);
+        if (fromDisk != null) {
+            return fromDisk;
+        }
+        MISSES.incrementAndGet();
+        return null;
+    }
+
+    /**
+     * Non-counting readiness probe: whether a whole module is available without running native
+     * work. A persisted blob is only claimed present here; its digest is verified on actual load.
+     */
+    public static boolean containsModule(String key) {
+        if (key == null) {
+            return false;
+        }
+        if (MODULE_CACHE.containsKey(key)) {
+            return true;
+        }
+        if (!persistenceEnabled) {
+            return false;
+        }
+        try {
+            Path dir = persistenceDir();
+            return dir != null && Files.isRegularFile(
+                    dir.resolve(diskFileName(key, MODULE_DISK_PREFIX, MODULE_DISK_SUFFIX)));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Stores a compiled module (bytecode + reflection) in memory and best-effort on disk. */
+    public static void storeModule(String key, CompiledModule module) {
+        if (key == null || module == null || !module.spirv().hasRemaining()) {
+            return;
+        }
+        if (module.spirv().remaining() > MAX_ENTRY_BYTES) {
+            return;
+        }
+        ByteBuffer source = module.spirv();
+        ByteBuffer canonical = ByteBuffer.allocateDirect(source.remaining());
+        canonical.put(source.duplicate());
+        canonical.flip();
+        CompiledModule stored = new CompiledModule(canonical, module.reflection(),
+                module.sourceHash(), module.profileDigest(), module.definesDigest(),
+                module.versionStamp());
+        MODULE_CACHE.put(key, stored);
+        persistModuleToDisk(key, stored);
+    }
+
     /** @return whether a successful result may be cached (success only, validated bytes) */
     public static boolean shouldCache(ShaderCompileResult result) {
         return result != null && result.succeeded();
@@ -258,6 +338,7 @@ public final class ShaderCompileCache {
     /** Clears entries and stats; tests only. Disk files are left alone (see purge below). */
     public static void clearForTests() {
         CACHE.clear();
+        MODULE_CACHE.clear();
         HITS.set(0);
         MISSES.set(0);
         DISK_HITS.set(0);
@@ -267,6 +348,7 @@ public final class ShaderCompileCache {
     /** Drops memory entries but keeps stats; tests only (models a cold memory / warm disk). */
     public static void evictMemoryForTests() {
         CACHE.clear();
+        MODULE_CACHE.clear();
     }
 
     /**
@@ -285,7 +367,7 @@ public final class ShaderCompileCache {
             try (var stream = Files.list(dir)) {
                 for (Path file : stream.toList()) {
                     String name = file.getFileName().toString();
-                    if (name.startsWith(DISK_PREFIX) && name.endsWith(DISK_SUFFIX)) {
+                    if (isCacheFile(name)) {
                         try {
                             Files.deleteIfExists(file);
                         } catch (Throwable ignored) {
@@ -327,6 +409,10 @@ public final class ShaderCompileCache {
     }
 
     private static String diskFileName(String key) {
+        return diskFileName(key, DISK_PREFIX, DISK_SUFFIX);
+    }
+
+    private static String diskFileName(String key, String prefix, String suffix) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(key.getBytes(StandardCharsets.UTF_8));
@@ -334,10 +420,16 @@ public final class ShaderCompileCache {
             for (byte b : hash) {
                 hex.append(String.format("%02x", b));
             }
-            return DISK_PREFIX + hex + DISK_SUFFIX;
+            return prefix + hex + suffix;
         } catch (Throwable t) {
-            return DISK_PREFIX + Integer.toHexString(key.hashCode()) + DISK_SUFFIX;
+            return prefix + Integer.toHexString(key.hashCode()) + suffix;
         }
+    }
+
+    private static boolean isCacheFile(String name) {
+        return (name.startsWith(DISK_PREFIX) && name.endsWith(DISK_SUFFIX) && !name.endsWith(".tmp"))
+                || (name.startsWith(MODULE_DISK_PREFIX) && name.endsWith(MODULE_DISK_SUFFIX)
+                        && !name.endsWith(".tmp"));
     }
 
     private static void persistToDisk(String key, ByteBuffer canonical) {
@@ -412,8 +504,7 @@ public final class ShaderCompileCache {
             List<Path> entries = new ArrayList<>();
             for (Path file : stream.toList()) {
                 String name = file.getFileName().toString();
-                if (name.startsWith(DISK_PREFIX) && name.endsWith(DISK_SUFFIX)
-                        && !name.endsWith(".tmp")) {
+                if (isCacheFile(name)) {
                     entries.add(file);
                 }
             }
@@ -436,5 +527,234 @@ public final class ShaderCompileCache {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static void persistModuleToDisk(String key, CompiledModule module) {
+        if (!persistenceEnabled) {
+            return;
+        }
+        try {
+            Path dir = persistenceDir();
+            if (dir == null) {
+                return;
+            }
+            byte[] payload = describeModule(module);
+            if (payload.length == 0 || payload.length > MAX_DISK_ENTRY_BYTES) {
+                return;
+            }
+            byte[] digest = sha256(payload);
+            byte[] file = Arrays.copyOf(payload, payload.length + digest.length);
+            System.arraycopy(digest, 0, file, payload.length, digest.length);
+            Files.createDirectories(dir);
+            Path target = dir.resolve(diskFileName(key, MODULE_DISK_PREFIX, MODULE_DISK_SUFFIX));
+            Path tmp = dir.resolve(target.getFileName() + ".tmp");
+            Files.write(tmp, file, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable unsupported) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            DISK_WRITES.incrementAndGet();
+            pruneDisk(dir);
+        } catch (Throwable ignored) {
+            // Best-effort: a failed module write must never fail the compile.
+        }
+    }
+
+    private static CompiledModule loadModuleFromDisk(String key) {
+        if (!persistenceEnabled) {
+            return null;
+        }
+        try {
+            Path dir = persistenceDir();
+            if (dir == null) {
+                return null;
+            }
+            Path file = dir.resolve(diskFileName(key, MODULE_DISK_PREFIX, MODULE_DISK_SUFFIX));
+            if (!Files.isRegularFile(file)) {
+                return null;
+            }
+            long size = Files.size(file);
+            if (size <= 32 || size > MAX_DISK_ENTRY_BYTES) {
+                return null;
+            }
+            byte[] raw = Files.readAllBytes(file);
+            int payloadLength = raw.length - 32;
+            byte[] payload = Arrays.copyOf(raw, payloadLength);
+            byte[] stored = Arrays.copyOfRange(raw, payloadLength, raw.length);
+            if (!Arrays.equals(sha256(payload), stored)) {
+                return null;
+            }
+            CompiledModule module = readModule(payload);
+            if (module == null) {
+                return null;
+            }
+            MODULE_CACHE.put(key, module);
+            DISK_HITS.incrementAndGet();
+            return module;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static byte[] sha256(byte[] payload) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(payload);
+        } catch (Throwable t) {
+            throw new IllegalStateException("SHA-256 is required of every Java runtime", t);
+        }
+    }
+
+    private static byte[] describeModule(CompiledModule module) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeInt(MODULE_FORMAT);
+            writeString(out, module.sourceHash());
+            writeString(out, module.profileDigest());
+            writeString(out, module.definesDigest());
+            writeString(out, module.versionStamp());
+
+            ByteBuffer view = module.spirv().duplicate();
+            byte[] words = new byte[view.remaining()];
+            view.get(words);
+            out.writeInt(words.length);
+            out.write(words);
+
+            ShaderReflection reflection = module.reflection();
+            out.writeInt(reflection.getUboBlockSize());
+            out.writeInt(reflection.getPushConstantSize());
+            out.writeBoolean(reflection.isComplete());
+            writeString(out, reflection.getEntryPointName());
+            out.writeInt(reflection.getExecutionModel());
+
+            out.writeInt(reflection.getUniforms().size());
+            for (ShaderReflection.UniformInfo value : reflection.getUniforms().values()) {
+                writeString(out, value.name());
+                writeString(out, value.type());
+                out.writeInt(value.offset());
+                out.writeInt(value.size());
+            }
+            out.writeInt(reflection.getSamplers().size());
+            for (ShaderReflection.SamplerBinding value : reflection.getSamplers().values()) {
+                writeString(out, value.name());
+                out.writeInt(value.binding());
+                out.writeInt(value.textureUnit());
+                out.writeInt(value.descriptorCount());
+            }
+            out.writeInt(reflection.getVertexAttributes().size());
+            for (ShaderReflection.VertexAttribute value : reflection.getVertexAttributes()) {
+                writeString(out, value.name());
+                out.writeInt(value.location());
+                writeString(out, value.type());
+                out.writeInt(value.size());
+            }
+            out.writeInt(reflection.getUniformBlocks().size());
+            for (ShaderReflection.UniformBlock block : reflection.getUniformBlocks()) {
+                writeString(out, block.name());
+                out.writeInt(block.set());
+                out.writeInt(block.binding());
+                out.writeInt(block.stage());
+                out.writeInt(block.size());
+                out.writeInt(block.members().size());
+                for (ShaderReflection.UniformInfo member : block.members()) {
+                    writeString(out, member.name());
+                    writeString(out, member.type());
+                    out.writeInt(member.offset());
+                    out.writeInt(member.size());
+                }
+            }
+            out.writeInt(reflection.getStageOutputs().size());
+            for (ShaderReflection.StageOutput value : reflection.getStageOutputs()) {
+                writeString(out, value.name());
+                out.writeInt(value.location());
+                writeString(out, value.type());
+                out.writeInt(value.componentCount());
+            }
+            out.writeInt(reflection.getStageInputs().size());
+            for (ShaderReflection.StageInput value : reflection.getStageInputs()) {
+                writeString(out, value.name());
+                out.writeInt(value.location());
+                writeString(out, value.type());
+                out.writeInt(value.componentCount());
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    private static CompiledModule readModule(byte[] payload) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            if (in.readInt() != MODULE_FORMAT) {
+                return null;
+            }
+            String sourceHash = in.readUTF();
+            String profileDigest = in.readUTF();
+            String definesDigest = in.readUTF();
+            String versionStamp = in.readUTF();
+            int spirvLength = in.readInt();
+            if (spirvLength <= 0 || spirvLength > MAX_DISK_ENTRY_BYTES || (spirvLength & 3) != 0) {
+                return null;
+            }
+            byte[] words = new byte[spirvLength];
+            in.readFully(words);
+            ByteBuffer spirv = ByteBuffer.allocateDirect(words.length);
+            spirv.put(words);
+            spirv.flip();
+
+            ShaderReflection reflection = new ShaderReflection();
+            reflection.setUboBlockSize(in.readInt());
+            reflection.setPushConstantSize(in.readInt());
+            if (!in.readBoolean()) {
+                reflection.markIncomplete();
+            }
+            reflection.setEntryPointName(in.readUTF());
+            reflection.setExecutionModel(in.readInt());
+            for (int left = count(in); left > 0; left--) {
+                reflection.addUniform(in.readUTF(), in.readUTF(), in.readInt(), in.readInt());
+            }
+            for (int left = count(in); left > 0; left--) {
+                String name = in.readUTF();
+                reflection.addSampler(name, in.readInt(), in.readInt(), in.readInt());
+            }
+            for (int left = count(in); left > 0; left--) {
+                reflection.addVertexAttribute(in.readUTF(), in.readInt(), in.readUTF(), in.readInt());
+            }
+            for (int left = count(in); left > 0; left--) {
+                String name = in.readUTF();
+                int set = in.readInt();
+                int binding = in.readInt();
+                int stage = in.readInt();
+                int size = in.readInt();
+                List<ShaderReflection.UniformInfo> members = new ArrayList<>();
+                for (int m = count(in); m > 0; m--) {
+                    members.add(new ShaderReflection.UniformInfo(
+                            in.readUTF(), in.readUTF(), in.readInt(), in.readInt()));
+                }
+                reflection.addUniformBlock(name, set, binding, stage, size, members);
+            }
+            for (int left = count(in); left > 0; left--) {
+                reflection.addStageOutput(in.readUTF(), in.readInt(), in.readUTF(), in.readInt());
+            }
+            for (int left = count(in); left > 0; left--) {
+                reflection.addStageInput(in.readUTF(), in.readInt(), in.readUTF(), in.readInt());
+            }
+            return new CompiledModule(spirv, reflection, sourceHash, profileDigest,
+                    definesDigest, versionStamp);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void writeString(DataOutputStream out, String value) throws IOException {
+        out.writeUTF(value == null ? "" : value);
+    }
+
+    private static int count(DataInputStream in) throws IOException {
+        int size = in.readInt();
+        if (size < 0 || size > 65_536) {
+            throw new IOException("a stored module claims " + size + " entries of one kind");
+        }
+        return size;
     }
 }

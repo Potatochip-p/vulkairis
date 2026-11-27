@@ -6,8 +6,10 @@ import com.vulkairis.core.ShaderLifecycleState;
 import com.vulkairis.diagnostics.StageDiagnostics;
 import com.vulkairis.iris.IrisBridge;
 import com.vulkairis.iris.SourceProvenance;
+import com.vulkairis.translation.CompiledModule;
 import com.vulkairis.translation.LegacyGlsl;
 import com.vulkairis.translation.ProgramTranslator;
+import com.vulkairis.translation.SpirvCompiler;
 import com.vulkairis.translation.ShaderReflection;
 import com.vulkairis.translation.ShaderTranslator;
 import com.vulkairis.vulkan.descriptor.DescriptorContractValidator;
@@ -27,6 +29,7 @@ import net.vulkanmod.vulkan.shader.descriptor.UBO;
 import net.vulkanmod.vulkan.shader.SPIRVUtils;
 import net.vulkanmod.vulkan.shader.descriptor.ImageDescriptor;
 import net.vulkanmod.vulkan.shader.descriptor.UBO;
+import org.lwjgl.util.shaderc.Shaderc;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

@@ -1,16 +1,12 @@
 package com.vulkairis.client.gui;
 
-import com.vulkairis.client.gui.services.CompatibilityTestService;
 import com.vulkairis.client.gui.services.RendererCapabilityProvider;
 import com.vulkairis.client.gui.services.RendererSettingsService;
 import com.vulkairis.config.VulkairisConfigManager;
-import com.vulkairis.translation.TranslationWorker;
 import com.vulkairis.vulkan.pipeline.PipelineManager;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Rendering category: backend choice, fallback, compatibility testing, compile diagnostics,
@@ -18,9 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class RenderingCategoryModel extends AbstractCategoryModel {
 
-    private volatile CompatibilityTestService.CompatibilityTestReport lastReport;
-    private volatile boolean testRunning;
-    private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+    private static final String BACKEND = "backend";
+    private static final String VULKAN = "Vulkan";
 
     @Override
     public List<SettingRow> rowsFor(GuiCategory category) {
@@ -29,19 +24,12 @@ public class RenderingCategoryModel extends AbstractCategoryModel {
         }
         List<SettingRow> rows = new ArrayList<>();
         rows.add(new SettingRow("Render backend",
-                "Preferred renderer. Only genuinely supported paths are offered; the renderer "
-                        + "is chosen at launch, so changes need a restart.",
-                "Auto is recommended.", SettingRow.Kind.SELECT, "backend"));
+                "Fixed to Vulkan. Vulkairis renders through VulkanMod; this build offers no "
+                        + "other backend.",
+                "This setting cannot be changed.", SettingRow.Kind.SELECT, BACKEND));
         rows.add(new SettingRow("OpenGL fallback",
                 "Permit falling back to OpenGL where a valid fallback path exists.",
                 "The reason is always recorded.", SettingRow.Kind.TOGGLE, "allowOpenGlFallback"));
-        rows.add(new SettingRow("Shader compatibility test",
-                "Run the shared fixture validation through the real pipeline.",
-                "Stages without an execution path report as not supported.",
-                SettingRow.Kind.ACTION, "runCompatTest"));
-        rows.add(new SettingRow("Compatibility status",
-                "Last validation result and first failure.",
-                "Re-run after changing packs or settings.", SettingRow.Kind.STATUS, "compatStatus"));
         rows.add(new SettingRow("Shader compile diagnostics",
                 "Record compilation failures with stage, pack and shader identifier.",
                 "Status stays truthful either way.", SettingRow.Kind.TOGGLE, "logShaderCompileErrors"));
@@ -104,34 +92,26 @@ public class RenderingCategoryModel extends AbstractCategoryModel {
         return true;
     }
 
+    /** Vulkan is the only backend this build supports; Auto and OpenGL are not offered. */
     @Override
     public List<String> selectOptions(String key) {
-        if ("backend".equals(key)) {
-            return RendererSettingsService.offeredBackends();
-        }
-        return List.of();
+        return BACKEND.equals(key) ? List.of(VULKAN) : List.of();
     }
 
     @Override
     public String selectValue(String key) {
-        if ("backend".equals(key)) {
-            return RendererSettingsService.requestedBackend();
-        }
-        return "";
+        return BACKEND.equals(key) ? VULKAN : "";
     }
 
     @Override
     public boolean setSelect(String key, String value) {
-        if (!"backend".equals(key)) {
+        if (!BACKEND.equals(key) || !VULKAN.equals(value)) {
             return false;
         }
-        RendererSettingsService.ApplyStatus status = RendererSettingsService.setBackend(value);
-        if (!status.applied()) {
-            return false;
-        }
-        pendingNotice("Restart required: " + status.reason());
+        // The only accepted value is the one already shown; keep config consistent with the UI.
+        boolean applied = RendererSettingsService.setBackend(VULKAN).applied();
         touch();
-        return true;
+        return applied;
     }
 
     @Override
@@ -139,8 +119,6 @@ public class RenderingCategoryModel extends AbstractCategoryModel {
         if ("clearPipelineCache".equals(key)) {
             PipelineManager.invalidateCache();
             pendingNotice("Pipeline cache cleared.");
-        } else if ("runCompatTest".equals(key)) {
-            launchCompatibilityTest();
         }
     }
 
@@ -152,19 +130,6 @@ public class RenderingCategoryModel extends AbstractCategoryModel {
                 return StatusBadge.Status.WARN;
             }
             return capabilities.deviceLive() ? StatusBadge.Status.PASS : StatusBadge.Status.NEUTRAL;
-        }
-        if ("compatStatus".equals(key)) {
-            if (testRunning) {
-                return StatusBadge.Status.WARN;
-            }
-            if (lastReport == null) {
-                return StatusBadge.Status.NEUTRAL;
-            }
-            return switch (lastReport.summary()) {
-                case PASSED -> StatusBadge.Status.PASS;
-                case FAILED -> StatusBadge.Status.FAIL;
-                default -> StatusBadge.Status.WARN;
-            };
         }
         return StatusBadge.Status.NEUTRAL;
     }
@@ -182,53 +147,7 @@ public class RenderingCategoryModel extends AbstractCategoryModel {
             }
             return text;
         }
-        if ("compatStatus".equals(key)) {
-            if (testRunning) {
-                return "Test running…";
-            }
-            if (lastReport == null) {
-                return "Not tested";
-            }
-            var failure = lastReport.firstFailure();
-            if (failure.isPresent()) {
-                return lastReport.summary() + ": " + failure.get().stage();
-            }
-            return lastReport.summary() + ": " + lastReport.stages().size()
-                    + " stages, " + lastReport.durationMs() + "ms";
-        }
         return "Not tested";
-    }
-
-    /** Launches the validation off-thread; the model refreshes when the report lands. */
-    public void launchCompatibilityTest() {
-        if (testRunning) {
-            return;
-        }
-        testRunning = true;
-        cancelFlag.set(false);
-        touch();
-        long generation;
-        try {
-            generation = com.vulkairis.iris.SourceProvenance.currentGeneration();
-        } catch (Throwable t) {
-            generation = 0L;
-        }
-        final long taskGeneration = generation;
-        TranslationWorker.Task<CompatibilityTestService.CompatibilityTestReport> task =
-                CompatibilityTestService.runFixtureValidationAsync(taskGeneration, cancelFlag, null);
-        TranslationWorker.submit("compat-test-collect", taskGeneration, () -> {
-            Optional<CompatibilityTestService.CompatibilityTestReport> report =
-                    TranslationWorker.takeIfCurrent(task, taskGeneration, 120_000L);
-            report.ifPresent(landed -> lastReport = landed);
-            testRunning = false;
-            touch();
-            return null;
-        });
-    }
-
-    /** @return whether a test is currently running (screen shows progress state) */
-    public boolean isTestRunning() {
-        return testRunning;
     }
 
     @Override
@@ -246,10 +165,5 @@ public class RenderingCategoryModel extends AbstractCategoryModel {
         config.setPipelineCacheEnabled(defaults.isPipelineCacheEnabled());
         com.vulkairis.config.VulkairisConfigManager.saveConfig();
         touch();
-    }
-
-    /** @return the last completed report, or empty when none */
-    public Optional<CompatibilityTestService.CompatibilityTestReport> lastReport() {
-        return Optional.ofNullable(lastReport);
     }
 }

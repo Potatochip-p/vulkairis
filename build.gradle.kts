@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
 	id("net.fabricmc.fabric-loom-remap")
 	`maven-publish`
@@ -7,6 +9,9 @@ repositories {
 	// Add repositories to retrieve artifacts from in here.
 	flatDir {
 		dir("LIBS")
+	}
+	maven("https://maven.isxander.dev/releases") {
+		name = "Xander Maven"
 	}
 	mavenCentral()
 }
@@ -51,9 +56,10 @@ dependencies {
 	modImplementation(":VulkanMod-0.6.7+1.21.1")
 	modCompileOnly(":sodium-fabric-0.8.12-beta.1+mc1.21.1")
 	implementation(":sodium-api")
-	// ModMenu for the Config button (Mods -> Vulkairis -> config). No Cloth Config:
-	// settings UI is vanilla (VulkairisConfigScreen) per GUI plan.
+	// ModMenu for the Config button (Mods -> Vulkairis -> config) and YACL for the
+	// settings GUI itself. YACL is a required mod, not JiJ (per upstream guidance).
 	modImplementation(":modmenu-11.0.4")
+	modImplementation("dev.isxander:yet-another-config-lib:${providers.gradleProperty("yacl_version").get()}")
 
 	// Iris bundled nested jar-in-jar dependencies needed on the Loom dev classpath.
 	// Without them, shader parsing/transformation throws NoClassDefFoundError.
@@ -97,8 +103,37 @@ tasks.register<JavaExec>("runTestRunner") {
 }
 
 
+// Regression guard for the startup crash reported in issue #4: Iris references
+// Sodium API classes while building its SystemReport, so they must be on the
+// runtime classpath. A nested sodium-api.jar does not work because Fabric only
+// loads nested jars that are valid mods (with a fabric.mod.json).
+tasks.register("verifySodiumRuntimeClasspath") {
+	group = "verification"
+	description = "Checks that the packaged jar carries the Sodium API classes Iris needs at startup."
+	dependsOn(tasks.jar)
+	doLast {
+		val jarFile = tasks.jar.get().archiveFile.get().asFile
+		val entries = ZipFile(jarFile).use { zip ->
+			zip.entries().asSequence().map { it.name }.toSet()
+		}
+		val required = listOf(
+			"net/caffeinemc/mods/sodium/api/vertex/serializer/VertexSerializer.class",
+			"net/caffeinemc/mods/sodium/api/vertex/serializer/VertexSerializerRegistry.class",
+			"net/caffeinemc/mods/sodium/client/render/vertex/serializers/VertexSerializerRegistryImpl.class"
+		)
+		val missing = required.filter { it !in entries }
+		check(missing.isEmpty()) {
+			"Built jar is missing Sodium API classes required by Iris at startup: $missing"
+		}
+		check("META-INF/jars/sodium-api.jar" !in entries) {
+			"Sodium API must be shaded into the jar: a nested jar has no fabric.mod.json and is never loaded by Fabric."
+		}
+	}
+}
+
 tasks.named("check") {
 	dependsOn("runTestRunner")
+	dependsOn("verifySodiumRuntimeClasspath")
 }
 
 tasks.matching { it.name == "downloadAssets" }.configureEach {
@@ -137,13 +172,6 @@ tasks.processResources {
 	filesMatching("fabric.mod.json") {
 		expand("version" to version)
 	}
-
-	// Bundle the Sodium API jar so Iris's sodium dependency is satisfied at runtime
-	// without requiring the (conflicting) Sodium renderer mod to be installed.
-	from("LIBS/sodium-api.jar") {
-		into("META-INF/jars")
-		rename { "sodium-api.jar" }
-	}
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -163,10 +191,32 @@ java {
 tasks.jar {
 	val projectName = project.name
 	inputs.property("projectName", projectName)
+	inputs.file("LIBS/sodium-api.jar")
 
 	from("LICENSE") {
 		rename { "${it}_$projectName" }
 	}
+
+	// Iris and Vulkairis' own Sodium-facing mixins reference Sodium API classes at
+	// runtime (most visibly net.caffeinemc.mods.sodium.api.vertex.serializer.
+	// VertexSerializer, called from Iris' SystemReport mixin during startup). Vulkairis
+	// declares "provides": ["sodium"] and must not load the real Sodium renderer mod,
+	// so those classes have to come from this jar.
+	//
+	// Shipping sodium-api.jar as a nested jar under META-INF/jars does NOT work:
+	// Fabric only puts nested jars on the classpath when they are valid mods with a
+	// fabric.mod.json, and the API jar deliberately has none. Shade the classes
+	// straight into this jar instead. Exclude the nested jars that the API jar carries
+	// (those are Fabric API modules already provided by fabric-api) and all mod
+	// metadata so nothing is registered as a second Sodium/Fabric mod.
+	from(zipTree("LIBS/sodium-api.jar")) {
+		exclude("META-INF/MANIFEST.MF")
+		exclude("META-INF/jars/**")
+		exclude("fabric.mod.json")
+		exclude("*.mixins.json")
+		exclude("*.accesswidener")
+	}
+	duplicatesStrategy = org.gradle.api.file.DuplicatesStrategy.EXCLUDE
 }
 
 // configure the maven publication

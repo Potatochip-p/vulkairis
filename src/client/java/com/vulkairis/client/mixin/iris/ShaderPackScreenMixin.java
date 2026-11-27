@@ -18,4 +18,10 @@ public class ShaderPackScreenMixin {
     private void vulkairis$renderBackgroundGradient(GuiGraphics guiGraphics, int mouseX, int mouseY, float delta, CallbackInfo ci) {
         guiGraphics.fillGradient(0, 0, guiGraphics.guiWidth(), guiGraphics.guiHeight(), 0x90050505, 0xB8101010);
     }
+
+    /** Apply in Iris starts warmup immediately, before the world reload pays for it. */
+    @Inject(method = "applyChanges", at = @At("RETURN"))
+    private void vulkairis$warmupOnApply(CallbackInfo ci) {
+        com.vulkairis.client.iris.ShaderPackApplyWarmup.start();
+    }
 }

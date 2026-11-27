@@ -199,6 +199,55 @@ public class SpirvCompiler {
     }
 
     /**
+     * The single compile funnel: key → whole-module cache → native compile → reflection → store.
+     *
+     * <p>A hit returns bytecode and reflection together, so neither shaderc nor the reflection
+     * walk runs again. A rejected or failed source returns {@code null}; callers keep their
+     * existing labelled-failure behaviour rather than treating a miss as a valid module.
+     */
+    public static CompiledModule compileModule(String name, String glslSource, int shadercKind,
+                                               Map<String, String> defines) {
+        String effectiveSource = injectDefines(glslSource, defines);
+        String sourceHash = DiagnosticManager.hashSource(effectiveSource);
+        String profileDigest = ShadercProfile.DEFAULT.digest();
+        String definesDigest = ShaderCompileCache.definesDigest(defines);
+        String versionStamp = ShaderCompileCache.versionStamp();
+        String key = ShaderCompileCache.key(sourceHash, shadercKind, definesDigest,
+                profileDigest, versionStamp);
+
+        CompiledModule cached = ShaderCompileCache.lookupModule(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        ShaderCompileResult result = compileGlslToSpirvDetailed(name, glslSource, shadercKind, defines);
+        if (!result.succeeded()) {
+            return null;
+        }
+        ShaderReflection reflection = SpirvReflector.reflect(result.spirv().duplicate());
+        if (!reflection.isComplete()) {
+            LOGGER.warn("[Vulkairis] Incomplete reflection for '{}'; module not cached", name);
+            return null;
+        }
+        CompiledModule module = new CompiledModule(result.spirv(), reflection, sourceHash,
+                profileDigest, definesDigest, versionStamp);
+        ShaderCompileCache.storeModule(key, module);
+        return module;
+    }
+
+    /**
+     * Cheap readiness probe for the first-draw path: computes the same key as the funnel and
+     * checks whether a whole module is already available. No native compiler or reflection runs.
+     */
+    public static boolean isModuleWarm(String translatedSource, int shadercKind) {
+        String sourceHash = DiagnosticManager.hashSource(injectDefines(translatedSource, null));
+        String key = ShaderCompileCache.key(sourceHash, shadercKind,
+                ShaderCompileCache.definesDigest(null), ShadercProfile.DEFAULT.digest(),
+                ShaderCompileCache.versionStamp());
+        return ShaderCompileCache.containsModule(key);
+    }
+
+    /**
      * Runs one native compilation while holding a compile slot. The caller owns slot
      * accounting; this method owns compiler/options lifetimes.
      */
@@ -374,9 +423,14 @@ public class SpirvCompiler {
             com.vulkairis.iris.SourceProvenance.recordTranslation(
                     com.vulkairis.iris.IrisBridge.getCurrentPackName(),
                     name, String.valueOf(stage), preprocessed);
-            spirv = compileGlslToSpirv(name, preprocessed, shadercKind);
-            com.vulkairis.diagnostics.StageDiagnostics.pass("SPIR-V compilation", name + ", " + spirv.remaining() + " bytes");
-            reflection = SpirvReflector.reflect(spirv);
+            CompiledModule module = compileModule(name, preprocessed, shadercKind, null);
+            if (module == null) {
+                throw new IllegalStateException("compile funnel returned no module");
+            }
+            spirv = module.bytecode();
+            reflection = module.reflection();
+            com.vulkairis.diagnostics.StageDiagnostics.pass("SPIR-V compilation",
+                    name + ", " + spirv.remaining() + " bytes (module cache)");
             String reflectionSummary = String.format(
                     "%d samplers, %d uniforms, %d vertex inputs, ubo=%d, push=%d",
                     reflection.getSamplers().size(), reflection.getUniforms().size(),

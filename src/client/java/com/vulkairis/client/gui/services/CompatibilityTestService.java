@@ -1,11 +1,14 @@
 package com.vulkairis.client.gui.services;
 
+import com.vulkairis.translation.CompiledModule;
 import com.vulkairis.translation.ShaderReflection;
 import com.vulkairis.translation.ShaderTranslator;
 import com.vulkairis.translation.SpirvCompiler;
 import com.vulkairis.translation.SpirvReflector;
 import com.vulkairis.translation.SpirvValidator;
 import com.vulkairis.translation.TranslationWorker;
+import com.vulkairis.translation.ZipPackFiles;
+import com.vulkairis.iris.IrisBridge;
 import org.lwjgl.util.shaderc.Shaderc;
 
 import java.nio.ByteBuffer;
@@ -191,6 +194,10 @@ public final class CompatibilityTestService {
         List<CompatibilityStage> stages = new ArrayList<>();
         String packName = archive != null ? archive.getFileName().toString() : "none";
 
+        // The selected pack need not be the one Iris has mounted: give include expansion a
+        // provider over the archive actually being converted, scoped to this worker thread.
+        IrisBridge.setPackFilesOverride(ZipPackFiles.from(archive));
+        try {
         List<ProgramPair> pairs;
         try {
             pairs = discoverPairs(archive);
@@ -252,6 +259,9 @@ public final class CompatibilityTestService {
         }
         long durationMs = elapsedMs(started);
         return new CompatibilityTestReport(packName, List.copyOf(stages), durationMs);
+        } finally {
+            IrisBridge.clearPackFilesOverride();
+        }
     }
 
     /**
@@ -273,7 +283,7 @@ public final class CompatibilityTestService {
      * present, otherwise alphabetical). Sources are read bounded; unreadable pairs are
      * skipped with the archive failing only when no pair survives.
      */
-    static List<ProgramPair> discoverPairs(Path archive) throws java.io.IOException {
+    public static List<ProgramPair> discoverPairs(Path archive) throws java.io.IOException {
         if (archive == null) {
             throw new java.io.IOException("no archive");
         }
@@ -507,29 +517,38 @@ public final class CompatibilityTestService {
             pairFailures.add(failure);
             return;
         }
-        ByteBuffer vertSpirv;
-        ByteBuffer fragSpirv;
+        // Go through the same funnel as the draw path: the converted module (bytecode AND
+        // reflection) is stored in the whole-module cache, so activating this pack later is warm.
+        CompiledModule vertModule;
+        CompiledModule fragModule;
         try {
-            vertSpirv = SpirvCompiler.compileGlslToSpirv(pair.name() + ".vsh",
-                    translatedVert, Shaderc.shaderc_glsl_vertex_shader);
-            fragSpirv = SpirvCompiler.compileGlslToSpirv(pair.name() + ".fsh",
-                    translatedFrag, Shaderc.shaderc_glsl_fragment_shader);
+            vertModule = SpirvCompiler.compileModule(pair.name() + ".vsh", translatedVert,
+                    Shaderc.shaderc_glsl_vertex_shader, null);
+            fragModule = SpirvCompiler.compileModule(pair.name() + ".fsh", translatedFrag,
+                    Shaderc.shaderc_glsl_fragment_shader, null);
         } catch (RuntimeException e) {
             String failure = pair.name() + " compilation failed: " + e.getMessage();
             compileFailures.add(failure);
             pairFailures.add(failure);
             return;
         }
+        if (vertModule == null || fragModule == null) {
+            String failure = pair.name()
+                    + " compilation failed: the compile funnel produced no module";
+            compileFailures.add(failure);
+            pairFailures.add(failure);
+            return;
+        }
+        ByteBuffer vertSpirv = vertModule.bytecode();
+        ByteBuffer fragSpirv = fragModule.bytecode();
         if (!SpirvValidator.isValid(vertSpirv) || !SpirvValidator.isValid(fragSpirv)) {
             String failure = pair.name() + ": SPIR-V validation failed";
             resourceFailures.add(failure);
             pairFailures.add(failure);
             return;
         }
-        com.vulkairis.translation.ShaderReflection vertReflection =
-                SpirvReflector.reflect(vertSpirv.duplicate());
-        com.vulkairis.translation.ShaderReflection fragReflection =
-                SpirvReflector.reflect(fragSpirv.duplicate());
+        com.vulkairis.translation.ShaderReflection vertReflection = vertModule.reflection();
+        com.vulkairis.translation.ShaderReflection fragReflection = fragModule.reflection();
         if (!vertReflection.isComplete() || !fragReflection.isComplete()) {
             String failure = pair.name() + ": reflection incomplete";
             resourceFailures.add(failure);

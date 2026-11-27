@@ -59,7 +59,7 @@ Vulkairis is a baseline prototype designed to bridge Iris Shaders and VulkanMod,
 
 ## Current Status (Phase 13)
 
-**Status**: Experimental prototype — not generally compatible with Iris shader packs.
+**Status**: Experimental prototype ï¿½ not generally compatible with Iris shader packs.
 **Target Stack**: Minecraft 1.21.1, Fabric, Java 21, Iris `1.8.14-beta.1+mc1.21.1`, VulkanMod `0.6.7+1.21.1`, Fabric API `0.116.17+1.21.1`.
 
 What works today: Iris source interception with provenance tracking, token-based GLSL
@@ -78,10 +78,10 @@ proof. See `CHANGELOG.md` and the in-code feature table
 ## Troubleshooting
 
 - **Square/panel in menus with no pack active**: ensure no debug render mode is on
-  (`/vulkairis mode off` — the default). If it persists, capture `/vulkairis status` plus a
+  (`/vulkairis mode off` ï¿½ the default). If it persists, capture `/vulkairis status` plus a
   screenshot;menu-square captures are tracked as named regressions.
-- **Bright outlines around blocks**: triage in order — depth copy/compare, target
-  alignment/resolution, normal attachments, blend/alpha, final composite/color space —
+- **Bright outlines around blocks**: triage in order ï¿½ depth copy/compare, target
+  alignment/resolution, normal attachments, blend/alpha, final composite/color space ï¿½
   changing one variable per run. Report `/vulkairis targets` output with the screenshot.
 - **Shader compile failures**: `/vulkairis status` shows the last compile/link error with its
   diagnostic ID (`VULK-N`). Enable `dumpTranslatedSource`/`dumpSpirv`/`dumpReflection` in
@@ -98,3 +98,8 @@ proof. See `CHANGELOG.md` and the in-code feature table
 2. Run `/vulkairis status`, `/vulkairis shader`, `/vulkairis compatibility`,
    `/vulkairis targets`, and `/vulkairis architecture` in-game.
 3. Attach `logs/latest.log` (and `run/vulkairis-dumps/` if dump flags were enabled).
+
+## Licence
+
+LGPL-3.0-only â€” see `LICENSE` (and `GPL-3.0.txt`, which the LGPL incorporates by reference).
+`LICENSE_VulkanMod` records the licence of the VulkanMod-derived portions.

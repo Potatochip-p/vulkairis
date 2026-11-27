@@ -244,19 +244,20 @@ public class ShaderTranslator {
 
         // Wrap non-opaque uniforms, but never inject a second block into an already-transformed module.
         StringBuilder blockMembers = new StringBuilder();
+        Set<String> seenMembers = new HashSet<>();
         boolean alreadyTransformed = body.contains(UNIFORM_BLOCK_NAME);
         if (!alreadyTransformed) {
-            body = extractNonOpaqueUniforms(body, blockMembers);
+            body = extractNonOpaqueUniforms(body, blockMembers, seenMembers);
             // Legacy fixed-function uniforms join the same union block (mirrors
             // ProgramTranslator.requiredMatrixMembers). Without them the rewritten
             // vulkairis_* references stay undeclared and shaderc rejects the module.
             for (String required : ProgramTranslator.requiredMatrixMembers(legacy)) {
                 String memberName = memberNameOf(required);
-                if (blockMembers.indexOf(memberName) < 0) {
+                if (seenMembers.add(memberName)) {
                     blockMembers.append("    ").append(required).append('\n');
                 }
             }
-            if (legacy.needsFog() && blockMembers.indexOf("vulkairis_Fog") < 0) {
+            if (legacy.needsFog() && seenMembers.add("vulkairis_Fog")) {
                 blockMembers.append("    VulkairisFogParams vulkairis_Fog;\n");
             }
         }
@@ -1293,7 +1294,8 @@ public class ShaderTranslator {
      * (illegal inside a block), arrays are preserved and multi-declarator statements are split.
      * Opaque (sampler/image) uniforms and anything the parser does not recognise are left alone.
      */
-    private static String extractNonOpaqueUniforms(String source, StringBuilder blockMembers) {
+    private static String extractNonOpaqueUniforms(String source, StringBuilder blockMembers,
+                                                    Set<String> seenMembers) {
         Matcher matcher = UNIFORM_DECL_PATTERN.matcher(source);
         StringBuilder out = new StringBuilder();
         while (matcher.find()) {
@@ -1317,6 +1319,10 @@ public class ShaderTranslator {
                 }
                 if (declarator.isEmpty() || !DECLARATOR_PATTERN.matcher(declarator).matches()) {
                     continue;
+                }
+                String memberName = memberNameOf("    " + type + " " + declarator + ";");
+                if (!seenMembers.add(memberName)) {
+                    continue; // the same name was already lifted; a second member is a compile error
                 }
                 members.append("    ").append(type).append(' ').append(declarator).append(";\n");
                 keptNames.add(declarator);

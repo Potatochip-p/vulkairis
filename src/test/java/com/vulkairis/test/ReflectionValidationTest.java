@@ -117,6 +117,21 @@ public class ReflectionValidationTest {
     }
 
     @Test
+    public void testFullscreenPairWithoutVaryingsValidates() {
+        ShaderReflection vertex = new ShaderReflection();
+        ShaderReflection fragment = new ShaderReflection();
+        Assertions.assertTrue(
+                PipelineCompatibilityValidator.validate(vertex, fragment, 1).isEmpty(),
+                "a fullscreen pass with no user varyings is a valid, empty interface");
+
+        ShaderReflection withOutput = new ShaderReflection();
+        withOutput.addStageOutput("vUv", 0, "vec2", 2);
+        List<String> problems = PipelineCompatibilityValidator.validate(withOutput, fragment, 1);
+        Assertions.assertFalse(problems.isEmpty(),
+                "a one-sided interface cannot be cross-checked and must be rejected");
+    }
+
+    @Test
     public void testMismatchedPairIsRejected() {
         VulkairisShader vert = SpirvCompiler.compileShader("mismatch_vert", VERT, ShaderType.VERTEX);
         VulkairisShader badFrag = SpirvCompiler.compileShader("mismatch_frag", FRAG_MISMATCHED,

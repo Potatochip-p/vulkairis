@@ -5,6 +5,8 @@
 	"plugin": "com.vulkairis.client.mixin.VulkairisMixinPlugin",
 	"priority": 1100,
 	"client": [
+		"debug.CompileMeterMixin",
+		"debug.CompileMeterScreenMixin",
 		"debug.LoadingOverlayDebugMixin",
 		"debug.MinecraftScreenDebugMixin",
 		"iris.DepthCopyStrategyMixin",

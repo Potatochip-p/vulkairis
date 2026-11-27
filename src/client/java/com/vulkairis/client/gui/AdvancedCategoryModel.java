@@ -33,9 +33,6 @@ public class AdvancedCategoryModel extends AbstractCategoryModel {
                 "Distribute heavy translation/compile work across available workers under load.",
                 "OFF keeps the existing single-worker behavior; ON spreads work when busy.",
                 SettingRow.Kind.TOGGLE, "loadSpreading"));
-        rows.add(new SettingRow("Debug render overlays",
-                "On-screen labels for state, pass, target and backend.",
-                "Visual overlay only.", SettingRow.Kind.TOGGLE, "debugOverlay"));
         rows.add(new SettingRow("Experimental flags",
                 experimentalSummary(),
                 "Only implemented flags are ever listed.", SettingRow.Kind.STATUS,
@@ -73,7 +70,6 @@ public class AdvancedCategoryModel extends AbstractCategoryModel {
         return switch (key) {
             case "resourceValidation" ->
                     VulkairisConfigManager.getConfig().isResourceValidation();
-            case "debugOverlay" -> VulkairisConfigManager.getConfig().isDebugOverlay();
             case "loadSpreading" -> VulkairisConfigManager.getConfig().isLoadSpreadingEnabled();
             default -> false;
         };
@@ -97,9 +93,6 @@ public class AdvancedCategoryModel extends AbstractCategoryModel {
         switch (key) {
             case "resourceValidation":
                 VulkairisConfigManager.getConfig().setResourceValidation(requested);
-                break;
-            case "debugOverlay":
-                VulkairisConfigManager.getConfig().setDebugOverlay(requested);
                 break;
             case "loadSpreading":
                 RendererSettingsService.setLoadSpreadingEnabled(requested);
@@ -138,7 +131,6 @@ public class AdvancedCategoryModel extends AbstractCategoryModel {
         var defaults = new com.vulkairis.config.VulkairisConfig();
         var config = com.vulkairis.config.VulkairisConfigManager.getConfig();
         config.setResourceValidation(defaults.isResourceValidation());
-        config.setDebugOverlay(defaults.isDebugOverlay());
         config.setLoadSpreadingEnabled(defaults.isLoadSpreadingEnabled());
         config.setExperimentalFlags(new java.util.LinkedHashMap<>());
         com.vulkairis.config.VulkairisConfigManager.saveConfig();

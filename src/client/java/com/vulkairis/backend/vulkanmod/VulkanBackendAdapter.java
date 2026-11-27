@@ -35,9 +35,41 @@ public class VulkanBackendAdapter {
         }
     }
 
-    public static VkDevice getDevice() { return device; }
-    public static VkQueue getQueue() { return graphicsQueue; }
-    public static VkPhysicalDevice getPhysicalDevice() { return physicalDevice; }
+    /**
+     * Resolves VulkanMod's device on first use. Nothing else calls {@link #init}, so without this
+     * the bridge always sees a null device and refuses to link any program.
+     */
+    private static void resolveFromVulkanMod() {
+        try {
+            VkDevice current = net.vulkanmod.vulkan.device.DeviceManager.vkDevice;
+            if (device != null && current != null && current.address() != device.address()) {
+                device = null; // VulkanMod recreated its device
+            }
+            if (device == null && current != null) {
+                VkPhysicalDevice physical = net.vulkanmod.vulkan.device.DeviceManager.physicalDevice;
+                net.vulkanmod.vulkan.queue.GraphicsQueue graphics =
+                        net.vulkanmod.vulkan.device.DeviceManager.getGraphicsQueue();
+                init(current, graphics != null ? graphics.vkQueue() : null, physical);
+            }
+        } catch (Throwable ignored) {
+            // Headless tests and early startup have no VulkanMod device; stay uninitialized.
+        }
+    }
+
+    public static VkDevice getDevice() {
+        resolveFromVulkanMod();
+        return device;
+    }
+
+    public static VkQueue getQueue() {
+        resolveFromVulkanMod();
+        return graphicsQueue;
+    }
+
+    public static VkPhysicalDevice getPhysicalDevice() {
+        resolveFromVulkanMod();
+        return physicalDevice;
+    }
 
     public static boolean isLive(VkDevice dev) {
         return dev != null;

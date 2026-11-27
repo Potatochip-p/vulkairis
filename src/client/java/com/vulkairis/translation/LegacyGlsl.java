@@ -4,6 +4,7 @@ import com.vulkairis.translation.lexer.GlslLexer;
 import com.vulkairis.translation.lexer.GlslToken;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -158,13 +159,39 @@ public final class LegacyGlsl {
                     false, false, false, false, false, false, false, false, false, false, false);
         }
 
+        tokens = renameConflictingTextureVariable(tokens, source);
+
+        // gl_FogFragCoord is a legacy built-in varying that core GLSL removed. Bridge it through
+        // an explicitly declared varying so vertex writes and fragment reads still agree.
+        boolean needsFogCoord = false;
+        for (GlslToken token : tokens) {
+            if (token.isCodeIdentifier("gl_FogFragCoord")) {
+                needsFogCoord = true;
+                break;
+            }
+        }
+        if (needsFogCoord) {
+            List<GlslToken> fogRenamed = new ArrayList<>(tokens.size());
+            for (GlslToken token : tokens) {
+                fogRenamed.add(token.isCodeIdentifier("gl_FogFragCoord")
+                        ? new GlslToken(GlslToken.Kind.IDENTIFIER, FOG_COORD_VARYING,
+                                token.line(), token.column(), token.offset())
+                        : token);
+            }
+            tokens = fogRenamed;
+        }
+
         List<GlslToken> stripped = stripPrecisionTokens(tokens);
         Set<Integer> fragData = new TreeSet<>();
         boolean[] flags = new boolean[11];
         List<GlslToken> rewritten = rewriteTokens(stripped, fragData, flags);
         List<GlslToken> demoted = demoteConstTokens(rewritten);
+        String emitted = GlslLexer.emit(demoted);
+        if (needsFogCoord) {
+            emitted = declareFogCoordVarying(emitted);
+        }
 
-        return new LegacyResult(GlslLexer.emit(demoted), Set.copyOf(fragData),
+        return new LegacyResult(emitted, Set.copyOf(fragData),
                 flags[0], flags[1], flags[2], flags[3], flags[4],
                 flags[5], flags[6], flags[7], flags[8], flags[9], flags[10]);
     }
@@ -497,6 +524,72 @@ public final class LegacyGlsl {
         return -1;
     }
 
+    /** Declares the fog-coordinate bridge after #version, as a legacy varying for the keyword pass. */
+    private static String declareFogCoordVarying(String source) {
+        String declaration = "varying float " + FOG_COORD_VARYING + ";\n";
+        Matcher version = VERSION_LINE.matcher(source);
+        if (version.find()) {
+            return source.substring(0, version.end()) + declaration + source.substring(version.end());
+        }
+        return declaration + source;
+    }
+
+    /**
+     * A pack may legitimately declare {@code uniform sampler2D texture;}. Mapping {@code texture2D}
+     * onto the core {@code texture()} builtin then produces {@code texture(texture, uv)}, which no
+     * compiler accepts. Rename that sampler before the callee rewrite, leaving macro definitions
+     * alone so {@code #define texture2D texture} keeps its meaning.
+     */
+    private static List<GlslToken> renameConflictingTextureVariable(List<GlslToken> tokens,
+                                                                    String source) {
+        boolean declares = false;
+        for (int i = 0; i < tokens.size(); i++) {
+            GlslToken token = tokens.get(i);
+            if (token.kind() != GlslToken.Kind.IDENTIFIER || !"texture".equals(token.text())) {
+                continue;
+            }
+            int previous = i - 1;
+            while (previous >= 0 && tokens.get(previous).isTrivia()) {
+                previous--;
+            }
+            if (previous >= 0 && tokens.get(previous).kind() == GlslToken.Kind.IDENTIFIER
+                    && tokens.get(previous).text().matches("[iu]?sampler\\w*")) {
+                declares = true;
+                break;
+            }
+        }
+        if (!declares) {
+            return tokens;
+        }
+
+        Set<Integer> defineLines = new HashSet<>();
+        String[] lines = source.split("\\r?\\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().startsWith("#define")) {
+                defineLines.add(i + 1);
+            }
+        }
+        List<GlslToken> renamed = new ArrayList<>(tokens.size());
+        for (int i = 0; i < tokens.size(); i++) {
+            GlslToken token = tokens.get(i);
+            int next = i + 1;
+            while (next < tokens.size() && tokens.get(next).isTrivia()) {
+                next++;
+            }
+            boolean callSite = next < tokens.size()
+                    && tokens.get(next).kind() == GlslToken.Kind.SYMBOL
+                    && "(".equals(tokens.get(next).text());
+            if (token.kind() == GlslToken.Kind.IDENTIFIER && "texture".equals(token.text())
+                    && !defineLines.contains(token.line()) && !callSite) {
+                renamed.add(new GlslToken(GlslToken.Kind.IDENTIFIER, "vulkairis_legacyTexture",
+                        token.line(), token.column(), token.offset()));
+            } else {
+                renamed.add(token);
+            }
+        }
+        return renamed;
+    }
+
     /**
      * Maps one legacy lookup callee to its core equivalent, or {@code null} to leave it alone.
      * Introduced names never match this table, which keeps the pass idempotent.
@@ -507,6 +600,11 @@ public final class LegacyGlsl {
             case "texture2DProj" -> "textureProj";
             case "texture2DProjLod" -> "textureProjLod";
             case "texture2DLod" -> "textureLod";
+            case "texture2DGradARB" -> "textureGrad";
+            case "texture2DLodARB" -> "textureLod";
+            case "texture2DProjLodARB" -> "textureProjLod";
+            case "textureCubeGradARB" -> "textureGrad";
+            case "textureCubeLodARB" -> "textureLod";
             case "texture2DBias" -> "texture";
             case "texture2DRect" -> "texture";
             case "textureCube" -> "texture";
@@ -1135,6 +1233,8 @@ public final class LegacyGlsl {
                               List<StructMember> structMembers) {
     }
 
+    private static final String FOG_COORD_VARYING = "vulkairis_FogFragCoord";
+    private static final Pattern VERSION_LINE = Pattern.compile("(?m)^[ \\t]*#version[^\\r\\n]*\\r?\\n");
     private static final Pattern STRUCT_DEF_PATTERN = Pattern.compile(
             "\\bstruct\\s+([A-Za-z_]\\w*)\\s*\\{([^}]*)\\}\\s*;?", Pattern.DOTALL);
     private static final Pattern STRUCT_MEMBER_DECL = Pattern.compile(

@@ -55,9 +55,14 @@ public final class PipelineCompatibilityValidator {
         List<ShaderReflection.StageOutput> vertexOutputs = vertex.getStageOutputs();
         List<ShaderReflection.StageInput> fragmentInputs = fragment.getStageInputs();
 
-        if (vertexOutputs.isEmpty() || fragmentInputs.isEmpty()) {
-            problems.add("cannot verify stage interface: reflection incomplete/empty");
-        } else {
+        // A fullscreen/quad pass legitimately declares no user varyings on either side; that is
+        // a valid interface with nothing to cross-check, not an unverifiable one.
+        boolean noVaryings = vertexOutputs.isEmpty() && fragmentInputs.isEmpty();
+        if (!noVaryings && (vertexOutputs.isEmpty() || fragmentInputs.isEmpty())) {
+            problems.add("cannot verify stage interface: one stage has no reflected varyings "
+                    + "(vertex outputs=" + vertexOutputs.size()
+                    + ", fragment inputs=" + fragmentInputs.size() + ")");
+        } else if (!noVaryings) {
             for (ShaderReflection.StageInput input : fragmentInputs) {
                 ShaderReflection.StageOutput match = null;
                 for (ShaderReflection.StageOutput output : vertexOutputs) {

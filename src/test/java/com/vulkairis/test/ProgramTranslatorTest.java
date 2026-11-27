@@ -19,7 +19,8 @@ import java.util.Map;
  * {@code shadow2D*} wrapping, {@code gl_FragData[n]}/{@code gl_FragColor} indexed outputs,
  * {@code gl_TextureMatrix}/{@code ftransform}/{@code gl_Color}/{@code gl_Normal} mappings and
  * depth/volume conversion. Each translated stage must carry no {@code layout(binding =)},
- * no {@code layout(location =)} except fragment outputs, and must compile to SPIR-V — the
+ * no {@code layout(binding =)}; shared varyings and fragment outputs carry explicit dense
+ * {@code layout(location =)} so both stages pair by the same numbers, and must compile to SPIR-V — the
  * fix5 legacy errors go to zero before anything touches the driver.</p>
  */
 public class ProgramTranslatorTest {
@@ -184,11 +185,15 @@ public class ProgramTranslatorTest {
             String vertex, String fragment, int expectedFragmentOutputs) {
         Assertions.assertFalse(vertex.contains("layout(binding"), vertex);
         Assertions.assertFalse(fragment.contains("layout(binding"), fragment);
-        Assertions.assertFalse(vertex.contains("layout(location"), vertex);
+        Assertions.assertFalse(java.util.regex.Pattern
+                .compile("layout\\(location\\s*=\\s*\\d+\\)\\s+in ")
+                .matcher(vertex).find(),
+                "Vertex inputs (attributes) must not carry SPIR-V locations:\n" + vertex);
 
-        int fragmentLocations = countOccurrences(fragment, "layout(location = ");
-        Assertions.assertEquals(expectedFragmentOutputs, fragmentLocations,
-                "Only fragment outputs may carry locations, one each:\n" + fragment);
+        long fragmentOutputLocations = java.util.regex.Pattern
+                .compile("layout\\(location\\s*=\\s*\\d+\\)\\s+out ").matcher(fragment).results().count();
+        Assertions.assertEquals(expectedFragmentOutputs, fragmentOutputLocations,
+                "Each fragment output must carry one location:\n" + fragment);
     }
 
     private static void assertCompiles(String name, String glsl, int shadercKind) {
@@ -315,6 +320,40 @@ public class ProgramTranslatorTest {
         assertCompiles("gbuffers_sky.fsh", frag, Shaderc.shaderc_glsl_fragment_shader);
     }
 
+    @Test
+    public void testSharedVaryingsIgnoreStageDeclarationOrder() {
+        String vertex = """
+                #version 120
+                out float exposure;
+                out vec3 volumetricLightColor;
+                void main() {
+                    exposure = 1.0;
+                    volumetricLightColor = vec3(1.0);
+                    gl_Position = vec4(0.0);
+                }
+                """;
+        String fragment = """
+                #version 120
+                in vec3 volumetricLightColor;
+                in float exposure;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(volumetricLightColor, exposure); }
+                """;
+
+        ProgramTranslator.clearCacheForTests();
+        ProgramTranslator.TranslatedProgram program = ProgramTranslator.translate(
+                "order", List.of(
+                        new ProgramTranslator.StageUnit("VERTEX", vertex, "order.vsh"),
+                        new ProgramTranslator.StageUnit("FRAGMENT", fragment, "order.fsh")),
+                "pack");
+        String vert = program.stages().get("VERTEX").glsl();
+        String frag = program.stages().get("FRAGMENT").glsl();
+        Assertions.assertTrue(vert.contains("layout(location = 0) out float exposure;"), vert);
+        Assertions.assertTrue(vert.contains("layout(location = 1) out vec3 volumetricLightColor;"), vert);
+        Assertions.assertTrue(frag.contains("layout(location = 0) in float exposure;"), frag);
+        Assertions.assertTrue(frag.contains("layout(location = 1) in vec3 volumetricLightColor;"), frag);
+    }
+
     // ------------------------------------------------------------------
     // Location-collision regression: overlapping user locations collapse.
     // ------------------------------------------------------------------
@@ -352,16 +391,17 @@ public class ProgramTranslatorTest {
         String vert = program.stages().get("VERTEX").glsl();
         String frag = program.stages().get("FRAGMENT").glsl();
 
-        // The vertex stage keeps no locations at all: nothing can collide there.
-        Assertions.assertFalse(vert.contains("layout(location"), vert);
+        // Vertex attributes stay location-free; the shared varying gets a canonical location.
+        Assertions.assertFalse(java.util.regex.Pattern
+                .compile("layout\\(location\\s*=\\s*\\d+\\)\\s+in ").matcher(vert).find(), vert);
         Assertions.assertTrue(vert.contains("in vec3 first;"), vert);
         Assertions.assertTrue(vert.contains("in vec3 second;"), vert);
+        Assertions.assertTrue(vert.contains("layout(location = 0) out vec3 bridge;"), vert);
+        Assertions.assertTrue(frag.contains("layout(location = 0) in vec3 bridge;"), frag);
 
         // Fragment outputs are renumbered densely from the stripped sources.
         Assertions.assertEquals(Map.of("targetA", 0, "targetB", 1),
                 program.fragmentOutputLocations());
-        Assertions.assertEquals(1, countOccurrences(frag, "layout(location = 0)"), frag);
-        Assertions.assertEquals(1, countOccurrences(frag, "layout(location = 1)"), frag);
         Assertions.assertTrue(frag.contains("layout(location = 0) out vec4 targetA;"), frag);
         Assertions.assertTrue(frag.contains("layout(location = 1) out vec4 targetB;"), frag);
         Assertions.assertFalse(frag.contains("layout(binding"), frag);

@@ -32,9 +32,6 @@ public class CompatibilityCategoryModel extends AbstractCategoryModel {
         rows.add(new SettingRow("Run compatibility test",
                 "Validate fixtures through translate/compile/validate/reflect stages.",
                 "Shows progress; first failure is preserved.", SettingRow.Kind.ACTION, "runTest"));
-        rows.add(new SettingRow("Strict failure handling",
-                "Stop and report at first unsupported critical stage.",
-                "Default ON for validation.", SettingRow.Kind.TOGGLE, "strictFailures"));
         rows.add(new SettingRow("Copy details",
                 "Copy the concise result to the clipboard.",
                 "Fallback when export is unavailable.", SettingRow.Kind.ACTION, "copyDetails"));
@@ -72,27 +69,6 @@ public class CompatibilityCategoryModel extends AbstractCategoryModel {
     private boolean strict() {
         return VulkairisConfigManager.getConfig().getCompatibilityMode()
                 == VulkairisConfig.CompatibilityMode.STRICT;
-    }
-
-    @Override
-    public boolean booleanValue(String key) {
-        if ("strictFailures".equals(key)) {
-            return strict();
-        }
-        return false;
-    }
-
-    @Override
-    public boolean setBoolean(String key, boolean requested) {
-        if (!"strictFailures".equals(key)) {
-            return false;
-        }
-        VulkairisConfigManager.getConfig().setCompatibilityMode(requested
-                ? VulkairisConfig.CompatibilityMode.STRICT
-                : VulkairisConfig.CompatibilityMode.AUTOMATIC);
-        VulkairisConfigManager.saveConfig();
-        touch();
-        return true;
     }
 
     @Override
@@ -201,9 +177,6 @@ public class CompatibilityCategoryModel extends AbstractCategoryModel {
         if (category != GuiCategory.COMPATIBILITY) {
             return;
         }
-        VulkairisConfigManager.getConfig()
-                .setCompatibilityMode(VulkairisConfig.CompatibilityMode.STRICT);
-        VulkairisConfigManager.saveConfig();
         lastReport = null;
         touch();
     }

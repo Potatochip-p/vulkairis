@@ -185,6 +185,26 @@ public final class ProgramTranslator {
             notes.add("varying '" + oneSided + "' is declared on only one side of the program");
         }
 
+        // One canonical location per shared varying. Without this, each stage is numbered by
+        // its own declaration order and Vulkan pairs them by location, silently swapping values
+        // when the two orders differ (e.g. exposure and volumetricLightColor at 3/4).
+        Map<String, Integer> varyingLocations = new LinkedHashMap<>();
+        int nextVaryingLocation = 0;
+        for (String varyingName : vertexOuts.keySet()) {
+            if (fragmentIns.containsKey(varyingName) && !varyingLocations.containsKey(varyingName)) {
+                varyingLocations.put(varyingName, nextVaryingLocation);
+                nextVaryingLocation += Math.max(vertexOuts.get(varyingName),
+                        fragmentIns.get(varyingName));
+            }
+        }
+        for (String varyingName : fragmentIns.keySet()) {
+            if (vertexOuts.containsKey(varyingName) && !varyingLocations.containsKey(varyingName)) {
+                varyingLocations.put(varyingName, nextVaryingLocation);
+                nextVaryingLocation += Math.max(vertexOuts.get(varyingName),
+                        fragmentIns.get(varyingName));
+            }
+        }
+
         // Union-coordinated varying split: both stages must scalarize the same
         // bases identically, so safety is decided once here from both bodies.
         // Only bases declared on at least one side with a multi-leaf expansion
@@ -225,7 +245,8 @@ public final class ProgramTranslator {
         // Finalize each stage against the fixed union.
         Map<String, TranslatedStage> stages = new LinkedHashMap<>();
         for (StageDraft draft : drafts) {
-            String finalized = finalizeStage(draft, blockMembers, fragOutputs, splitBases);
+            String finalized = finalizeStage(draft, blockMembers, fragOutputs, splitBases,
+                    varyingLocations);
             List<String> stageNotes = new ArrayList<>(draft.notes());
             com.vulkairis.iris.SourceProvenance.recordTranslation(
                     packId, name, draft.stage(), finalized);
@@ -322,7 +343,8 @@ public final class ProgramTranslator {
     private static String finalizeStage(StageDraft draft,
                                         Map<String, String> blockMembers,
                                         Map<String, Integer> fragOutputs,
-                                        Set<String> splitBases) {
+                                        Set<String> splitBases,
+                                       Map<String, Integer> varyingLocations) {
         String body = draft.body();
         boolean isVertex = !"FRAGMENT".equals(draft.stage());
 
@@ -370,6 +392,8 @@ public final class ProgramTranslator {
         // bool members become int for the VulkanMod-bound path (injected block
         // plus bool in/out varyings; function signatures stay untouched).
         body = ShaderTranslator.normalizeTypesForVulkanMod(body);
+        // Stamped last: the bool-varying rewrite needs to see bare declarations at line start.
+        body = assignVaryingLocations(body, varyingLocations, !"FRAGMENT".equals(draft.stage()));
         return body;
     }
 
@@ -885,6 +909,41 @@ public final class ProgramTranslator {
             }
         }
         return slots;
+    }
+
+    /**
+     * Stamps every shared varying with the program-wide canonical location, so a stage's
+     * declaration order can no longer change which value lands where. Vertex outputs and fragment
+     * inputs are the two sides of the same interface; vertex inputs (attributes) and fragment
+     * outputs (attachments) are deliberately left alone.
+     */
+    static String assignVaryingLocations(String source, Map<String, Integer> locations,
+                                         boolean vertex) {
+        if (source == null || source.isEmpty() || locations.isEmpty()) {
+            return source;
+        }
+        Matcher matcher = INTERFACE_LINE.matcher(source);
+        StringBuffer out = new StringBuffer();
+        while (matcher.find()) {
+            String direction = matcher.group(3);
+            if (vertex ? !"out".equals(direction) : !"in".equals(direction)) {
+                continue;
+            }
+            String declarators = matcher.group(8);
+            if (declarators.contains(",")) {
+                continue; // multi-declarator lines stay auto-numbered
+            }
+            Integer location = locations.get(declaratorName(declarators.trim()));
+            if (location == null) {
+                continue;
+            }
+            String replacement = matcher.group(1) + "layout(location = " + location + ") "
+                    + matcher.group(2) + matcher.group(3) + matcher.group(4) + matcher.group(5)
+                    + matcher.group(6) + matcher.group(7) + declarators + matcher.group(9) + ";";
+            matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
     }
 
     static List<String> collectInterfaceNames(String source, String direction) {

@@ -10,6 +10,14 @@ import org.junit.jupiter.api.Test;
 import org.lwjgl.util.shaderc.Shaderc;
 
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import com.vulkairis.translation.CompiledModule;
+import com.vulkairis.translation.ShaderTranslationPipeline;
+import com.vulkairis.translation.ShaderWarmup;
+import com.vulkairis.iris.SourceProvenance;
+import java.util.List;
 
 /**
  * Phase 12: translation and compile caches hit on identical inputs, miss on any
@@ -99,5 +107,115 @@ public class CachingTest {
         Assertions.assertEquals(first.spirv().remaining(), second.spirv().remaining());
         Assertions.assertEquals(first.spirv().duplicate().getInt(0),
                 second.spirv().duplicate().getInt(0));
+    }
+
+    @Test
+    public void testModuleCacheSkipsReflection() {
+        ShaderCompileCache.clearForTests();
+        ShaderCompileCache.setPersistenceEnabled(false);
+        try {
+            String translated = ShaderTranslator.preprocessGlsl(SRC, true);
+            CompiledModule first = SpirvCompiler.compileModule(
+                    "module_probe", translated, Shaderc.shaderc_glsl_vertex_shader, null);
+            Assertions.assertNotNull(first, "a valid source must produce a module");
+            Assertions.assertTrue(first.reflection().isComplete());
+            Assertions.assertTrue(first.spirv().hasRemaining());
+
+            long hitsBefore = ShaderCompileCache.hits();
+            CompiledModule second = SpirvCompiler.compileModule(
+                    "module_probe", translated, Shaderc.shaderc_glsl_vertex_shader, null);
+            Assertions.assertNotNull(second);
+            Assertions.assertEquals(hitsBefore + 1, ShaderCompileCache.hits(),
+                    "the whole-module cache must hit");
+            Assertions.assertSame(first.reflection(), second.reflection(),
+                    "reflection is reused on a hit, not walked again");
+            Assertions.assertEquals(first.spirv().remaining(), second.spirv().remaining());
+        } finally {
+            ShaderCompileCache.setPersistenceEnabled(true);
+        }
+    }
+
+    @Test
+    public void testTranslationPipelineUsesModuleCache() {
+        ShaderCompileCache.clearForTests();
+        ShaderCompileCache.setPersistenceEnabled(false);
+        try {
+            int kind = Shaderc.shaderc_glsl_vertex_shader;
+            var first = ShaderTranslationPipeline.translate("pipeline_probe", SRC, true, kind);
+            Assertions.assertTrue(first.success(), first.failure());
+            long hitsBefore = ShaderCompileCache.hits();
+            var second = ShaderTranslationPipeline.translate("pipeline_probe", SRC, true, kind);
+            Assertions.assertTrue(second.success(), second.failure());
+            Assertions.assertTrue(ShaderCompileCache.hits() > hitsBefore,
+                    "the translation pipeline must reuse the compiled module");
+            Assertions.assertSame(first.reflection(), second.reflection());
+            Assertions.assertEquals(first.spirv().remaining(), second.spirv().remaining());
+        } finally {
+            ShaderCompileCache.setPersistenceEnabled(true);
+        }
+    }
+
+    @Test
+    public void testWarmupPopulatesWholeModuleCache() {
+        ShaderCompileCache.clearForTests();
+        ShaderWarmup.resetForTests();
+        ShaderCompileCache.setPersistenceEnabled(false);
+        try {
+            long generation = SourceProvenance.currentGeneration();
+            int kind = Shaderc.shaderc_glsl_vertex_shader;
+            Assertions.assertTrue(ShaderWarmup.requestWarmup(List.of(
+                    new ShaderWarmup.WarmupEntry("warm_module", SRC, kind)), generation));
+            Assertions.assertTrue(ShaderWarmup.awaitIdle(120_000), "the worker must drain");
+
+            ShaderWarmup.Progress progress = ShaderWarmup.progress();
+            Assertions.assertEquals(1, progress.succeeded());
+            Assertions.assertEquals(0, progress.failed());
+            Assertions.assertTrue(progress.ready(), "progress must report warmup completion");
+            Assertions.assertTrue(ShaderWarmup.isReady(generation));
+            Assertions.assertFalse(ShaderWarmup.isReady(generation + 1),
+                    "a newer generation must invalidate readiness");
+
+            String translated = ShaderTranslator.preprocessGlsl(SRC, true);
+            Assertions.assertTrue(SpirvCompiler.isModuleWarm(translated, kind),
+                    "first draw must find a whole module, not just SPIR-V bytes");
+            CompiledModule module = SpirvCompiler.compileModule("warm_module", translated, kind, null);
+            Assertions.assertNotNull(module, "the warmed module must be available");
+            Assertions.assertTrue(module.reflection().isComplete());
+        } finally {
+            ShaderWarmup.resetForTests();
+            ShaderCompileCache.setPersistenceEnabled(true);
+        }
+    }
+
+    @Test
+    public void testModuleCacheDiskRoundTrip() throws Exception {
+        Path dir = Files.createTempDirectory("vulkairis-module-cache");
+        try {
+            ShaderCompileCache.clearForTests();
+            ShaderCompileCache.setPersistenceDirForTests(dir);
+            ShaderCompileCache.setPersistenceEnabled(true);
+            String translated = ShaderTranslator.preprocessGlsl(SRC, true);
+            CompiledModule first = SpirvCompiler.compileModule(
+                    "disk_probe", translated, Shaderc.shaderc_glsl_vertex_shader, null);
+            Assertions.assertNotNull(first);
+            Assertions.assertTrue(ShaderCompileCache.diskWrites() >= 1,
+                    "the module must be persisted");
+
+            ShaderCompileCache.evictMemoryForTests();
+            CompiledModule second = SpirvCompiler.compileModule(
+                    "disk_probe", translated, Shaderc.shaderc_glsl_vertex_shader, null);
+            Assertions.assertNotNull(second, "a warm disk module must be read back");
+            Assertions.assertEquals(first.spirv().remaining(), second.spirv().remaining());
+            Assertions.assertEquals(first.spirv().duplicate().getInt(0),
+                    second.spirv().duplicate().getInt(0));
+            Assertions.assertEquals(first.reflection().getUniforms().size(),
+                    second.reflection().getUniforms().size());
+            Assertions.assertEquals(first.reflection().getVertexAttributes().size(),
+                    second.reflection().getVertexAttributes().size());
+            Assertions.assertTrue(ShaderCompileCache.diskHits() >= 1);
+        } finally {
+            ShaderCompileCache.setPersistenceDirForTests(null);
+            ShaderCompileCache.clearForTests();
+        }
     }
 }

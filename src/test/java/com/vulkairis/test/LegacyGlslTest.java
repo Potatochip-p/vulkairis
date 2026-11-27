@@ -611,4 +611,54 @@ public class LegacyGlslTest {
         Assertions.assertEquals(Map.of("shadowMatrix", 0, "texCoords", 4,
                 "surface", 6, "texCoord", 8), bases);
     }
+
+    @Test
+    public void testFogFragCoordGetsDeclaredVarying() {
+        String vertex = "#version 120\nvoid main() { gl_FogFragCoord = 1.0; }\n";
+        String out = LegacyGlsl.translateLegacyBuiltins(vertex, true).source();
+        Assertions.assertTrue(out.contains("varying float vulkairis_FogFragCoord;"),
+                "a fog-coordinate bridge varying must be declared: " + out);
+        Assertions.assertTrue(out.contains("vulkairis_FogFragCoord = 1.0"));
+        Assertions.assertFalse(out.contains("gl_FogFragCoord"),
+                "the removed built-in must be fully rewritten: " + out);
+
+        String fragment = "#version 120\nvoid main() { float f = gl_FogFragCoord; }\n";
+        String fragOut = LegacyGlsl.translateLegacyBuiltins(fragment, false).source();
+        Assertions.assertTrue(fragOut.contains("varying float vulkairis_FogFragCoord;"));
+        Assertions.assertTrue(fragOut.contains("float f = vulkairis_FogFragCoord;"));
+    }
+
+    @Test
+    public void testArbGradientLookupMapsToTextureGrad() {
+        String source = """
+                #version 120
+                #extension GL_ARB_shader_texture_lod : require
+                uniform sampler2D tex;
+                uniform vec2 dPdx;
+                uniform vec2 dPdy;
+                void main() {
+                    gl_FragColor = texture2DGradARB(tex, vec2(0.5), dPdx, dPdy);
+                }
+                """;
+        String out = LegacyGlsl.translateLegacyBuiltins(source, false).source();
+        Assertions.assertTrue(out.contains("textureGrad(tex, vec2(0.5), dPdx, dPdy)"),
+                "ARB gradient lookups must map to textureGrad: " + out);
+    }
+
+    @Test
+    public void testSamplerNamedTextureIsRenamedBeforeBuiltinMapping() {
+        String source = """
+                #version 120
+                uniform sampler2D texture;
+                uniform vec2 uv;
+                void main() {
+                    gl_FragColor = texture2D(texture, uv);
+                }
+                """;
+        String out = LegacyGlsl.translateLegacyBuiltins(source, false).source();
+        Assertions.assertTrue(out.contains("vulkairis_legacyTexture"),
+                "the conflicting sampler must be renamed: " + out);
+        Assertions.assertTrue(out.contains("texture(vulkairis_legacyTexture, uv)"),
+                "texture2D must map to the core builtin with the renamed sampler: " + out);
+    }
 }

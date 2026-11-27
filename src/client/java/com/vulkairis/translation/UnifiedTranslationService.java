@@ -6,6 +6,7 @@ import com.vulkairis.iris.SourceProvenance;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -232,35 +233,29 @@ public final class UnifiedTranslationService {
                     ? org.lwjgl.util.shaderc.Shaderc.shaderc_glsl_vertex_shader
                     : org.lwjgl.util.shaderc.Shaderc.shaderc_glsl_fragment_shader;
 
-            ShaderCompileResult result;
+            CompiledModule module;
             try {
-                result = SpirvCompiler.compileGlslToSpirvDetailed(
-                        programName + "_" + unitStage.toLowerCase(), translatedGlsl, shadercKind);
+                module = SpirvCompiler.compileModule(
+                        programName + "_" + unitStage.toLowerCase(), translatedGlsl, shadercKind, null);
             } catch (Throwable t) {
-                errors.add("SPIR-V compilation failed for stage " + unitStage + ": " + t.getMessage());
+                errors.add("SPIR-V compile/reflection failed for stage " + unitStage + ": " + t.getMessage());
+                allRecompiled = false;
+                continue;
+            }
+            if (module == null) {
+                errors.add("SPIR-V compile/reflection failed for stage " + unitStage
+                        + ": the compile funnel produced no module");
                 allRecompiled = false;
                 continue;
             }
 
-            if (!result.succeeded()) {
-                errors.add("SPIR-V compilation failed for stage " + unitStage + ": " + result.compilerLog());
-                allRecompiled = false;
-                continue;
-            }
-
-            // Reflect the compiled SPIR-V.
-            ShaderReflection reflection;
-            try {
-                reflection = SpirvReflector.reflect(result.spirv().duplicate());
-            } catch (Throwable t) {
-                errors.add("SPIR-V reflection failed for stage " + unitStage + ": " + t.getMessage());
-                reflection = new ShaderReflection();
-                reflection.markIncomplete();
-            }
+            // The funnel owns reflection: a cache hit skips both shaderc and the reflection walk.
+            ByteBuffer spirv = module.bytecode();
+            ShaderReflection reflection = module.reflection();
 
             // Validate the SPIR-V.
             SpirvValidator.ValidationResult validation =
-                    SpirvValidator.validate(result.spirv().duplicate());
+                    SpirvValidator.validate(spirv.duplicate());
             if (!validation.valid()) {
                 errors.add("SPIR-V validation failed for stage " + unitStage + ": " + validation.detail());
                 // Non-fatal: continue with the compiled bytecode.
@@ -274,12 +269,11 @@ public final class UnifiedTranslationService {
                 VulkairisShader updated = new VulkairisShader(
                         shaderId, existing.getName(), glStage,
                         existing.getVkShaderModule(),
-                        result.spirv(), translatedGlsl,
+                        spirv, translatedGlsl,
                         reflection.getEntryPointName(), reflection);
                 VulkanShaderRegistry.registerShader(updated);
                 LOGGER.debug("[Vulkairis/UnifiedTranslation] Re-registered shader {} '{}' with unified GLSL ({} chars, {} SPIR-V bytes)",
-                        shaderId, existing.getName(), translatedGlsl.length(),
-                        result.spirv() != null ? result.spirv().remaining() : 0);
+                        shaderId, existing.getName(), translatedGlsl.length(), spirv.remaining());
             }
         }
 

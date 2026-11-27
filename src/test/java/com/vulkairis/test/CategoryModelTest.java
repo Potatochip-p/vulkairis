@@ -189,7 +189,7 @@ public class CategoryModelTest {
         List<String> keys = model.rowsFor(GuiCategory.GENERAL).stream()
                 .map(SettingRow::key).toList();
         for (String key : new String[]{"enabled", "autoBackend", "showStartupStatus",
-                "startupValidation", "openPackFolder", "bridgeStatus"}) {
+                "openPackFolder", "bridgeStatus"}) {
             Assertions.assertTrue(keys.contains(key), "missing General row: " + key);
         }
         Assertions.assertTrue(model.rowsFor(GuiCategory.RENDERING).isEmpty());
@@ -206,17 +206,18 @@ public class CategoryModelTest {
             RenderingCategoryModel model = new RenderingCategoryModel();
             List<String> keys = model.rowsFor(GuiCategory.RENDERING).stream()
                     .map(SettingRow::key).toList();
-            for (String key : new String[]{"backend", "allowOpenGlFallback", "runCompatTest",
-                    "compatStatus", "logShaderCompileErrors", "dumpTranslatedSource",
+            for (String key : new String[]{"backend", "allowOpenGlFallback",
+                    "logShaderCompileErrors", "dumpTranslatedSource",
                     "pipelineCacheEnabled", "clearPipelineCache", "backendStatus"}) {
                 Assertions.assertTrue(keys.contains(key), "missing Rendering row: " + key);
             }
-            Assertions.assertTrue(model.selectOptions("backend")
-                    .contains(model.selectValue("backend")));
+            Assertions.assertEquals(List.of("Vulkan"), model.selectOptions("backend"));
+            Assertions.assertEquals("Vulkan", model.selectValue("backend"));
+            Assertions.assertFalse(model.setSelect("backend", "Auto"));
+            Assertions.assertFalse(model.setSelect("backend", "OpenGL"));
             Assertions.assertTrue(model.setSelect("backend", model.selectValue("backend")));
             Assertions.assertFalse(model.setSelect("nope", "x"));
             Assertions.assertFalse(model.setBoolean("nope", true));
-            Assertions.assertEquals("Not tested", model.statusText("compatStatus"));
             Assertions.assertFalse(model.statusText("backendStatus").isBlank());
             Assertions.assertFalse(model.footerNotice() == null);
             model.runAction("nope");

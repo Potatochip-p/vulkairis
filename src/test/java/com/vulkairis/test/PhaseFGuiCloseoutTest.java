@@ -476,8 +476,7 @@ public class PhaseFGuiCloseoutTest {
         CompatibilityCategoryModel compat = new CompatibilityCategoryModel();
         List<String> keys = compat.rowsFor(GuiCategory.COMPATIBILITY).stream()
                 .map(SettingRow::key).toList();
-        for (String key : new String[]{"runTest", "strictFailures", "copyDetails",
-                "testStatus", "firstFailure"}) {
+        for (String key : new String[]{"runTest", "copyDetails", "testStatus", "firstFailure"}) {
             Assertions.assertTrue(keys.contains(key), "missing Compatibility row: " + key);
         }
         Assertions.assertFalse(compat.isTestRunning());

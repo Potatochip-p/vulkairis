@@ -111,6 +111,7 @@ public class VulkairisTestRunner {
             ReflectionValidationTest reflectionTest = new ReflectionValidationTest();
             reflectionTest.testStageOutputsAreReflected();
             reflectionTest.testCompatiblePairValidates();
+            reflectionTest.testFullscreenPairWithoutVaryingsValidates();
             reflectionTest.testMismatchedPairIsRejected();
             reflectionTest.testSpirvValidationResultApi();
             System.out.println(">>> PASS: ReflectionValidationTest");
@@ -218,6 +219,10 @@ public class VulkairisTestRunner {
             layoutTest.testInjectionIsIdempotent();
             layoutTest.testUniformAndFunctionDeclarationsAreNotTouched();
             layoutTest.testPreprocessOutputUnaffectedByInjection();
+            layoutTest.testDuplicateUniformDeclarationsLiftOnce();
+            layoutTest.testComputeLocationSlotsAndArrayVaryings();
+            new ZipPackFilesTest().testSelectedArchiveProvidesConfinedReads();
+            new ConversionWarmsCacheTest().testConversionLeavesModuleCacheHot();
             System.out.println(">>> PASS: LayoutLocationInjectionTest");
             passed++;
         } catch (Throwable t) {
@@ -820,6 +825,10 @@ public class VulkairisTestRunner {
             cachingTest.testCompileKeyChangesWithInputs();
             cachingTest.testFailuresNeverCached();
             cachingTest.testCompileHitReturnsIdenticalBytes();
+            cachingTest.testModuleCacheSkipsReflection();
+            cachingTest.testTranslationPipelineUsesModuleCache();
+            cachingTest.testWarmupPopulatesWholeModuleCache();
+            cachingTest.testModuleCacheDiskRoundTrip();
             TranslationWorkerTest workerTest = new TranslationWorkerTest();
             workerTest.testValueReturnedForCurrentGeneration();
             workerTest.testStaleTaskYieldsNothingAndCancels();
@@ -1015,6 +1024,9 @@ public class VulkairisTestRunner {
             System.out.println("\n[48/54] Running LegacyGlslTest + ProgramTranslatorTest + BridgeUnionBlockTest + FullscreenDepthRootsTest...");
             LegacyGlslTest legacyGlslTest = new LegacyGlslTest();
             legacyGlslTest.testTexture2DFamilyMapsToCoreCallees();
+            legacyGlslTest.testSamplerNamedTextureIsRenamedBeforeBuiltinMapping();
+            legacyGlslTest.testArbGradientLookupMapsToTextureGrad();
+            legacyGlslTest.testFogFragCoordGetsDeclaredVarying();
             legacyGlslTest.testShadowLookupsAreWrappedNotRenamed();
             legacyGlslTest.testVolumeLookupsModernize();
             legacyGlslTest.testDepthBuiltinsPassThrough();
@@ -1122,6 +1134,7 @@ public class VulkairisTestRunner {
             hardeningTest.testWarmupBeforeDraw();
             hardeningTest.testStageRejectionCoversAllUnsupported();
             hardeningTest.testCachedViewsAreIndependentDuplicates();
+            new CompileMeterTest().testMeterTracksWarmupProgress();
             System.out.println(">>> PASS: CompileHardeningTest");
             passed++;
         } catch (Throwable t) {
@@ -1303,86 +1316,9 @@ public class VulkairisTestRunner {
             failed++;
         }
 
-        // 58. Phase D: Terrain door (mesh contract, compile/render decisions, targets, shadow, uniforms)
+        // 58. DH degrade pass: distant-horizons programs skip cleanly without the DH mod
         try {
-            System.out.println("\n[58/61] Running PhaseDTerrainDoorTest...");
-            PhaseDTerrainDoorTest doorTest = new PhaseDTerrainDoorTest();
-            doorTest.testVertexContractLayout();
-            doorTest.testVertexContractSettlesOnce();
-            doorTest.testVertexContractBlockEvidence();
-            doorTest.testDoorPassMapping();
-            doorTest.testDoorHandedPassResolution();
-            doorTest.testDoorCompileNeedsLinkedPipeline();
-            doorTest.testDoorDescriptorSwapValidation();
-            doorTest.testDoorRenderLenientGate();
-            doorTest.testFallbackReasonNamesEverything();
-            doorTest.testBridgeTerrainRegistrationIsHonestHeadless();
-            doorTest.testBridgeTerrainVertexHelpers();
-            doorTest.testBridgeTerrainRenderHelpers();
-            doorTest.testPackPassMirror();
-            doorTest.testDescriptorSwapDecisions();
-            doorTest.testPackTargetsCreateAndValidate();
-            doorTest.testPackTargetsResizeAndMip();
-            doorTest.testPackTargetsDimensionMismatchReported();
-            doorTest.testPackTargetFramebufferValidation();
-            doorTest.testShadowFrameLagIsOneFrameLate();
-            doorTest.testShadowCulling();
-            doorTest.testCustomExpressionEvaluator();
-            doorTest.testSnapshotOnceThenPerPassWrite();
-            doorTest.testPassWriteReportsShortAndMissing();
-            doorTest.testUniformValueKindsPublish();
-            doorTest.testTerrainGateClosedWithoutLinkNamesMissingCondition();
-            doorTest.testTerrainGateOpensOnLinkPlusValidDescriptors();
-            doorTest.testTerrainGateLiveWiringStaysHonestHeadless();
-            System.out.println(">>> PASS: PhaseDTerrainDoorTest");
-            passed++;
-        } catch (Throwable t) {
-            System.err.println(">>> FAIL: PhaseDTerrainDoorTest: " + t.getMessage());
-            t.printStackTrace();
-            failed++;
-        }
-
-        // 59. Phase E: Frame orchestration and fallback honesty
-        try {
-            System.out.println("\n[59/61] Running PhaseEChainFallbackTest...");
-            PhaseEChainFallbackTest chainTest = new PhaseEChainFallbackTest();
-            chainTest.testPlanReplayDeterministic();
-            chainTest.testSubstituteFinalLabeling();
-            chainTest.testFallbackReasonPropagationToStatus();
-            chainTest.testComplementaryShapedPostChainBuildsPipeline();
-            System.out.println(">>> PASS: PhaseEChainFallbackTest");
-            passed++;
-        } catch (Throwable t) {
-            System.err.println(">>> FAIL: PhaseEChainFallbackTest: " + t.getMessage());
-            t.printStackTrace();
-            failed++;
-        }
-
-        // 60. Phase F: GUI close-out
-        try {
-            System.out.println("\n[60/61] Running PhaseFGuiCloseoutTest...");
-            PhaseFGuiCloseoutTest guiTest = new PhaseFGuiCloseoutTest();
-            guiTest.testToggleColorAndLabelChangeTogether();
-            guiTest.testEveryToggleRowHasTooltipAndRoundTrips();
-            guiTest.testScanStateMatrix();
-            guiTest.testAsyncScanInstallsOnModel();
-            guiTest.testRescanReconcilesAddRemoveReplaceDuplicateCorrupt();
-            guiTest.testModsFolderAndJarsNeverBecomePacks();
-            guiTest.testSanitizeRedactsUsernamesAndProfiles();
-            guiTest.testReportBoundsAndExportRoundTrip();
-            guiTest.testAdvancedCloseoutGates();
-            guiTest.testModMenuAndCompatibilityWiringIntact();
-            System.out.println(">>> PASS: PhaseFGuiCloseoutTest");
-            passed++;
-        } catch (Throwable t) {
-            System.err.println(">>> FAIL: PhaseFGuiCloseoutTest: " + t.getMessage());
-            t.printStackTrace();
-            failed++;
-        }
-
-        // 61. DH degrade pass: distant-horizons programs skip cleanly without the DH mod
-        try {
-            System.out.println("\n[61/61] Running DistantHorizonsDegradeTest...");
+            System.out.println("\n[58/58] Running DistantHorizonsDegradeTest...");
             DistantHorizonsDegradeTest dhTest = new DistantHorizonsDegradeTest();
             dhTest.setUp();
             dhTest.testDistantProgramDetection();

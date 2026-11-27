@@ -376,6 +376,25 @@ public class IrisBridge {
     private static volatile PackFilesSnapshot packFilesSnapshot = null;
 
     /**
+     * Per-thread override for explicitly selected packs (the browser's Convert action), where the
+     * pack being read is not the one Iris has mounted. Cleared by the caller in a finally block.
+     */
+    private static final ThreadLocal<IncludeResolver.PackFiles> PACK_FILES_OVERRIDE =
+            new ThreadLocal<>();
+
+    public static void setPackFilesOverride(IncludeResolver.PackFiles files) {
+        if (files == null) {
+            PACK_FILES_OVERRIDE.remove();
+        } else {
+            PACK_FILES_OVERRIDE.set(files);
+        }
+    }
+
+    public static void clearPackFilesOverride() {
+        PACK_FILES_OVERRIDE.remove();
+    }
+
+    /**
      * Phase A: Iris-owned pack file access for include expansion.
      *
      * <p>Reads through the {@code ShaderPack} Iris already loaded (its include graph plus its
@@ -389,6 +408,10 @@ public class IrisBridge {
      *         unavailable}
      */
     public static IncludeResolver.PackFiles packFiles() {
+        IncludeResolver.PackFiles override = PACK_FILES_OVERRIDE.get();
+        if (override != null) {
+            return override;
+        }
         Optional<ShaderPack> packOpt;
         try {
             packOpt = Iris.getCurrentPack();

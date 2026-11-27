@@ -17,9 +17,10 @@ import java.util.Map;
  * link success is never simulated to keep the call stack moving.
  *
  * <p>Descriptor-number disagreements (same sampler/block name, different auto-assigned binding
- * per stage) are reported as <em>warnings</em>, not failures: shaderc assigns those numbers
- * independently per stage, and the per-program reconciled layout that would resolve them lands
- * with the descriptor work. Promote them to errors once that layout exists.
+ * per stage) are reported as <em>warnings</em>, not failures: these reflections come from stages
+ * compiled separately, while {@code VulkanModProgramBridge.link} builds one unified binding map
+ * and remaps both source stages onto it before constructing the pipeline. A disagreement here is
+ * therefore expected input to that reconciliation, not a reason to refuse the program.
  */
 public final class VulkanProgramLinker {
 

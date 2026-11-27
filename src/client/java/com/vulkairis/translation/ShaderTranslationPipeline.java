@@ -75,17 +75,18 @@ public final class ShaderTranslationPipeline {
             return failure(name, rawSource, rawSource, passes);
         }
 
-        ByteBuffer spirv;
+        CompiledModule module;
         try {
-            spirv = SpirvCompiler.compileGlslToSpirv(name, transformed, shadercKind);
+            module = SpirvCompiler.compileModule(name, transformed, shadercKind, null);
         } catch (Throwable t) {
             passes.add(new PassResult("compile-spirv", false, String.valueOf(t.getMessage())));
             return failure(name, rawSource, transformed, passes);
         }
-        if (spirv == null || spirv.remaining() <= 0) {
-            passes.add(new PassResult("compile-spirv", false, "no bytecode produced"));
+        if (module == null) {
+            passes.add(new PassResult("compile-spirv", false, "compile funnel returned no module"));
             return failure(name, rawSource, transformed, passes);
         }
+        ByteBuffer spirv = module.bytecode();
         passes.add(new PassResult("compile-spirv", true, spirv.remaining() + " bytes"));
 
         SpirvValidator.ValidationResult validation = SpirvValidator.validate(spirv.duplicate());
@@ -94,13 +95,7 @@ public final class ShaderTranslationPipeline {
             return failure(name, rawSource, transformed, passes);
         }
 
-        ShaderReflection reflection;
-        try {
-            reflection = SpirvReflector.reflect(spirv.duplicate());
-        } catch (Throwable t) {
-            passes.add(new PassResult("reflect", false, String.valueOf(t.getMessage())));
-            return failure(name, rawSource, transformed, passes);
-        }
+        ShaderReflection reflection = module.reflection();
         boolean reflected = reflection != null && reflection.isComplete();
         passes.add(new PassResult("reflect", reflected,
                 reflection == null ? "no reflection" : reflection.getSamplers().size() + " sampler(s)"));

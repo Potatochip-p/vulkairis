@@ -54,7 +54,7 @@ public class ShaderPackBrowserScreen extends Screen {
                 .bounds(12, buttonY, 90, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Open Folder"), button -> onOpenFolder())
                 .bounds(106, buttonY, 100, 20).build());
-        testButton = Button.builder(Component.literal("Test Selected"), button -> onTest())
+        testButton = Button.builder(Component.literal("Convert to Spir-V"), button -> onTest())
                 .bounds(210, buttonY, 110, 20).build();
         addRenderableWidget(testButton);
         addRenderableWidget(Button.builder(Component.literal("Cancel"), button -> model.cancelTest())
@@ -94,14 +94,14 @@ public class ShaderPackBrowserScreen extends Screen {
     private void onTest() {
         Optional<Path> directory = model.configuredDirectory();
         if (directory.isEmpty()) {
-            notice = "Iris is not installed; no folder to test from.";
+            notice = "Iris is not installed; no folder to convert from.";
             return;
         }
         if (model.selectedPack().isEmpty()) {
             notice = "Select a pack card first.";
             return;
         }
-        notice = "Testing…";
+        notice = "Converting to SPIR-V…";
         pendingFull = model.testFullAsync(directory.get());
     }
 
@@ -115,7 +115,7 @@ public class ShaderPackBrowserScreen extends Screen {
         if (pendingFull != null && pendingFull.future().isDone()) {
             boolean installed = model.collectFullTest(pendingFull);
             pendingFull = null;
-            notice = installed ? "" : "Test result was stale or cancelled; rescan and retry.";
+            notice = installed ? "" : "Conversion result was stale or cancelled; rescan and retry.";
             refreshCards();
         }
         if (testButton != null) {
@@ -147,9 +147,9 @@ public class ShaderPackBrowserScreen extends Screen {
         graphics.drawString(font,
                 directory.map(Path::toString).orElse("no folder"), 12, 22, 0xFF808080);
         if (model.scanPending() || pendingFull != null || model.isTestRunning()) {
-            String progress = "Testing…";
+            String progress = "Converting to SPIR-V…";
             if (model.progressTotal() > 0) {
-                progress = "Testing " + model.progressDone() + "/" + model.progressTotal() + "…";
+                progress = "Converting " + model.progressDone() + "/" + model.progressTotal() + "…";
             }
             graphics.drawString(font, model.scanPending() ? "Scanning…" : progress,
                     width - 140, 12, 0xFFFF55);

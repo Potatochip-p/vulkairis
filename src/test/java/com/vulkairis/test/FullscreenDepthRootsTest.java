@@ -247,10 +247,13 @@ public class FullscreenDepthRootsTest {
         Assertions.assertTrue(frag.contains("mat4 projection;"), frag);
         Assertions.assertEquals("both", program.unionVaryings().get("vUv"), program.toString());
 
-        // Binding policy: no bindings, no vertex locations, one fragment output location.
+        // Binding policy: no bindings, no locations on vertex attributes, canonical varying
+        // locations in both stages, and one fragment output location.
         Assertions.assertFalse(vert.contains("layout(binding"), vert);
         Assertions.assertFalse(frag.contains("layout(binding"), frag);
-        Assertions.assertFalse(vert.contains("layout(location"), vert);
+        Assertions.assertFalse(java.util.regex.Pattern
+                .compile("layout\\(location\\s*=\\s*\\d+\\)\\s+in ").matcher(vert).find(), vert);
+        Assertions.assertTrue(vert.contains("layout(location = 0) out vec2 vUv;"), vert);
         Assertions.assertEquals(Map.of("fragColor", 0), program.fragmentOutputLocations());
 
         assertCompiles("composite_copy.vsh", vert, Shaderc.shaderc_glsl_vertex_shader);

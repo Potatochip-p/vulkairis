@@ -32,9 +32,6 @@ public class GeneralCategoryModel extends AbstractCategoryModel {
         rows.add(new SettingRow("Show startup status",
                 "Display initialization state without flooding chat.",
                 "Status appears once per launch.", SettingRow.Kind.TOGGLE, "showStartupStatus"));
-        rows.add(new SettingRow("Startup validation",
-                "Validate required capabilities before shader execution.",
-                "Runs the startup checks on demand.", SettingRow.Kind.TOGGLE, "startupValidation"));
         rows.add(new SettingRow("Shader pack folder",
                 "Open the configured Iris shader-pack directory.",
                 "Same folder the pack browser scans.", SettingRow.Kind.ACTION, "openPackFolder"));
@@ -51,7 +48,6 @@ public class GeneralCategoryModel extends AbstractCategoryModel {
             case "enabled" -> VulkairisConfigManager.getConfig().isEnabled();
             case "autoBackend" -> VulkairisConfigManager.getConfig().isAutoBackend();
             case "showStartupStatus" -> VulkairisConfigManager.getConfig().isShowStartupStatus();
-            case "startupValidation" -> VulkairisConfigManager.getConfig().isStartupValidation();
             default -> false;
         };
     }
@@ -64,7 +60,6 @@ public class GeneralCategoryModel extends AbstractCategoryModel {
                     ? RendererSettingsService.setBackend("Auto")
                     : RendererSettingsService.setBackend(preferredManualBackend());
             case "showStartupStatus" -> RendererSettingsService.setShowStartupStatus(requested);
-            case "startupValidation" -> RendererSettingsService.setStartupValidation(requested);
             default -> RendererSettingsService.ApplyStatus.refused("unknown setting '" + key + "'");
         };
         if (!status.applied()) {
@@ -132,7 +127,6 @@ public class GeneralCategoryModel extends AbstractCategoryModel {
         config.setEnabled(defaults.isEnabled());
         config.setAutoBackend(defaults.isAutoBackend());
         config.setShowStartupStatus(defaults.isShowStartupStatus());
-        config.setStartupValidation(defaults.isStartupValidation());
         com.vulkairis.config.VulkairisConfigManager.saveConfig();
         touch();
     }
